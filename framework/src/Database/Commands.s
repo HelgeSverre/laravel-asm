@@ -2,8 +2,12 @@
 //
 // migrate, migrate:fresh, db:seed. A migration creates the table's file; dropping a table
 // truncates it. The output imitates artisan, dots and all.
+//
+// With DB_CONNECTION=sqlite a migration is CREATE TABLE in the database file, and dropping
+// every table is db:wipe: the tables' pages go onto the freelist (SQLite/Connection.s).
 
         .include "framework/include/laravel.inc"
+        .include "framework/include/sqlite.inc"
 
         .set MIG_name, 0
         .set MIG_name_len, 8
@@ -108,14 +112,23 @@ fn run_migrations
         save    x21, x22
         save    x23, x24
         bl      ensure_storage
-        la      x19, __start_migrations
+        bl      db_sqlite
+        cbz     x9, 0f
+        bl      ensure_sqlite_database
+0:      la      x19, __start_migrations
         la      x20, __stop_migrations
         mov     x23, #0
         mov     x24, #0                 // printed the header?
 1:      cmp     x19, x20
         b.hs    8f
         ldr     x21, [x19, #MIG_model]
-        mov     x0, #AT_FDCWD           // already migrated if the file exists
+        bl      db_sqlite
+        cbz     x9, 11f
+        mov     x0, x21                 // already migrated if sqlite_schema has the table
+        bl      sqlite_table_exists
+        cbnz    x0, 7f
+        b       2f
+11:     mov     x0, #AT_FDCWD           // already migrated if the file exists
         ldr     x1, [x21, #MD_path]
         mov     x2, #O_RDONLY
         mov     x3, #0
@@ -129,14 +142,19 @@ fn run_migrations
         mov     x24, #1
 3:      bl      hrtime
         mov     x22, x0
-        mov     x0, #AT_FDCWD
+        bl      db_sqlite
+        cbz     x9, 31f
+        mov     x0, x21
+        bl      sqlite_create_table
+        b       32f
+31:     mov     x0, #AT_FDCWD
         ldr     x1, [x21, #MD_path]
         mov     x2, #(O_RDWR | O_CREAT)
         mov     x3, #0644
         syscall SYS_openat
         tbnz    x0, #63, 9f
         syscall SYS_close
-        ldr     x0, [x19, #MIG_name]
+32:     ldr     x0, [x19, #MIG_name]
         ldr     x1, [x19, #MIG_name_len]
         mov     x2, x22
         lit     x3, x4, "DONE"
@@ -155,6 +173,21 @@ fn run_migrations
         restore x19, x20
         ret_fn
 
+// ensure_sqlite_database(): a missing database file is created, as artisan offers to
+fn ensure_sqlite_database
+        bl      sq_db_exists
+        cbnz    x0, 9f
+        out     "\n   \033[43;30m WARN \033[0m The SQLite database configured for this application does not exist: "
+        la      x0, sq_path
+        la      x9, sq_pathlen
+        ldr     x1, [x9]
+        bl      out_bytes
+        out     ".\n"
+        mov     x0, #(TX_WRITE | TX_CREATE)
+        bl      sq_begin                // opens it with O_CREAT: an empty file is an empty database
+        bl      sq_end
+9:      ret_fn
+
 controller MigrateCommand_handle
         bl      run_migrations
         mov     x0, #0
@@ -166,7 +199,11 @@ fn drop_all_tables
         save    x21, x22
         bl      hrtime
         mov     x22, x0
-        la      x19, __start_migrations
+        bl      db_sqlite
+        cbz     x9, 0f
+        bl      sqlite_drop_all
+        b       2f
+0:      la      x19, __start_migrations
         la      x20, __stop_migrations
 1:      cmp     x19, x20
         b.hs    2f
