@@ -4,6 +4,9 @@
 //
 //   claim   the oldest available job on the worker's queues, by renaming it from jobs/ into
 //           reserved/. When several workers rename the same file, exactly one of them succeeds.
+//           One scan of jobs/ sorts the oldest BATCH_MAX available jobs into a batch, and claims
+//           walk it in order. jobs/ is scanned again when the batch runs out, when a delayed job
+//           falls due, or when inotify reports a job that goes before the rest of the batch.
 //   run     its handler inside a catch: a udf or a fault in the job lands back here (catch_pc,
 //           in Exceptions.s) instead of ending the process.
 //   finish  delete it; or, after an exception, release it to jobs/ with a backoff, or move it
@@ -26,6 +29,7 @@
         .set SIG_UNBLOCK, 1
         .set STOP_SIGNALS, (1 << (SIGTERM - 1)) | (1 << (SIGQUIT - 1))
         .set IN_MOVED_TO, 0x80
+        .set IN_Q_OVERFLOW, 0x4000
         .set IN_NONBLOCK, 04000
         .set POLLIN, 1
         .set QUEUES_MAX, 8
@@ -34,9 +38,22 @@
         .set ST_DONE, 1
         .set ST_RELEASED, 2
         .set ST_FAILED, 3
+        .set BATCH_MAX, 4096            // jobs per scan of jobs/
+        .set BK_seq, 0                  // a batch key, 32 bytes: compared as (queue, seq)
+        .set BK_queue, 8                // the queue's place in --queue
+        .set BK_slot, 16                // where its file name is, in batch_names
+        .set BK_SIZE, 32
+        .set BN_len, 0                  // a file name in batch_names, 128 bytes
+        .set BN_name, 8                 // NUL-terminated; job_file_parse allows up to QN_MAX
+        .set BN_SIZE, 128
 
         .bss
         .balign 16
+batch_keys:     .skip BATCH_MAX * BK_SIZE   // a max-heap while scanning, then sorted, oldest first
+batch_names:    .skip BATCH_MAX * BN_SIZE
+batch_len:      .skip 8
+batch_pos:      .skip 8                 // the next key to claim
+scan_needed:    .skip 8                 // the batch may be out of order: scan before claiming
 cur_rec:        .skip JR_SIZE           // the job being worked
 cur_name:       .skip 128               // its file in reserved/
 cur_name_len:   .skip 8
@@ -350,6 +367,7 @@ fn worker_watch
 
 // worker_wait(): sleep until a job arrives, a delayed one is due, or --sleep seconds pass.
 // SIGTERM is let through for the length of the wait (ppoll swaps the signal mask atomically).
+// The events that woke it are read by the next claim (worker_events).
 fn worker_wait
         save    x19, x20
         save    x21, x22
@@ -390,14 +408,7 @@ fn worker_wait
 4:      add     x3, sp, #32
         mov     x4, #8
         syscall SYS_ppoll
-        tbnz    x20, #63, 9f
-5:      mov     x0, x20                 // drain the events: the next scan sees what they saw
-        la      x1, events
-        mov     x2, #4096
-        syscall SYS_read
-        cmp     x0, #1
-        b.ge    5b
-9:      add     sp, sp, #48
+        add     sp, sp, #48
         restore x21, x22
         restore x19, x20
         ret_fn
@@ -430,19 +441,123 @@ fn worker_queue_index
         ret_fn
 
 // worker_claim() -> x0 = 1 with a job reserved into cur_*, 0 when none is available. The
-// oldest job on the first queue in --queue that has one; next_due notes the delayed ones.
+// oldest job on the first queue in --queue that has one: the next one in the batch, after a
+// scan if the batch is used up or may be out of order.
 fn worker_claim
         save    x19, x20
         save    x21, x22
         save    x23, x24
-        save    x25, x26
-.Lscan:
+        mov     x19, #0                 // scanned during this claim
+        bl      worker_events
+        la      x9, inotify_fd          // without inotify nothing says what changed: scan
+        ldr     x9, [x9]
+        tbnz    x9, #63, .Lclaim_scan
+        la      x9, next_due            // a delayed job has fallen due: it may go first
+        ldr     x20, [x9]
+        cbz     x20, .Lclaim_next
         bl      realtime
-        mov     x19, x0                 // now
-        mov     x20, #-1                // the best so far: queue...
-        mov     x21, #-1                // ...and sequence
+        cmp     x0, x20
+        b.hs    .Lclaim_scan
+.Lclaim_next:
+        la      x9, scan_needed
+        ldr     x9, [x9]
+        cbnz    x9, .Lclaim_scan
+        la      x9, batch_len
+        ldp     x21, x20, [x9]          // batch_len, batch_pos
+        cmp     x20, x21
+        b.lo    1f
+        cbnz    x19, 8f                 // used up, and just scanned: nothing is available
+        b       .Lclaim_scan
+1:      add     x9, x20, #1
+        la      x10, batch_pos
+        str     x9, [x10]
+        la      x9, batch_keys
+        add     x9, x9, x20, lsl #5     // BK_SIZE
+        ldr     x9, [x9, #BK_slot]
+        la      x22, batch_names
+        add     x22, x22, x9, lsl #7    // BN_SIZE
+        ldr     x23, [x22, #BN_len]
+        la      x9, cur_name_len
+        str     x23, [x9]
+        la      x0, cur_name
+        add     x1, x22, #BN_name
+        add     x2, x23, #1             // with its NUL
+        bl      memcpy
+        la      x9, queue_jobs_fd       // claim it
+        ldr     x0, [x9]
+        la      x1, cur_name
+        la      x9, queue_reserved_fd
+        ldr     x2, [x9]
+        la      x3, cur_name
+        mov     x4, #0
+        syscall SYS_renameat2
+        cmn     x0, #ENOENT
+        b.eq    .Lclaim_next            // another worker took it first, or it was cleared
+        tbnz    x0, #63, 8f
+        la      x9, queue_reserved_fd
+        ldr     x0, [x9]
+        la      x1, cur_name
+        mov     x2, #O_RDWR
+        orr     x2, x2, #O_CLOEXEC
+        mov     x3, #0
+        syscall SYS_openat
+        tbnz    x0, #63, .Lclaim_next
+        mov     x24, x0
+        la      x1, cur_rec
+        mov     x2, #JR_SIZE
+        mov     x3, #0
+        syscall SYS_pread64
+        mov     x1, x0
+        la      x0, cur_rec
+        bl      job_record_valid
+        cbnz    x0, 6f
+        mov     x0, x24                 // not a job: drop it
+        syscall SYS_close
+        la      x9, queue_reserved_fd
+        ldr     x0, [x9]
+        la      x1, cur_name
+        mov     x2, #0
+        syscall SYS_unlinkat
+        b       .Lclaim_next
+6:      la      x9, cur_rec             // one more attempt. The write stamps mtime: reserved_at.
+        ldr     x10, [x9, #JR_attempts]
+        add     x10, x10, #1
+        str     x10, [x9, #JR_attempts]
+        mov     x0, x24
+        add     x1, x9, #JR_attempts
+        mov     x2, #8
+        mov     x3, #JR_attempts
+        syscall SYS_pwrite64
+        la      x9, cur_fd
+        str     x24, [x9]
+        mov     x0, #1
+        b       9f
+.Lclaim_scan:
+        mov     x19, #1
+        bl      worker_scan
+        b       .Lclaim_next
+8:      mov     x0, #0
+9:      restore x23, x24
+        restore x21, x22
+        restore x19, x20
+        ret_fn
+
+// worker_scan(): read jobs/ once. The oldest BATCH_MAX available jobs on the worker's queues
+// become the batch, sorted by the queue's place in --queue, then by sequence: a max-heap keeps
+// the oldest while the directory is read, and a heapsort orders them. next_due becomes the time
+// the earliest delayed job falls due.
+fn worker_scan
+        save    x19, x20
+        save    x21, x22
+        save    x23, x24
+        save    x25, x26
+        la      x9, scan_needed
+        str     xzr, [x9]
         la      x9, next_due
         str     xzr, [x9]
+        bl      realtime
+        mov     x19, x0                 // now
+        mov     x20, #0                 // keys in the heap
         la      x9, queue_jobs_fd
         ldr     x0, [x9]
         bl      dir_rewind
@@ -458,86 +573,265 @@ fn worker_claim
         mov     x1, x3
         bl      worker_queue_index
         tbnz    x0, #63, 1b             // not one of ours
+        mov     x26, x0
         cmp     x24, x19
         b.ls    2f
-        la      x9, next_due            // delayed: remember when to look again
-        ldr     x10, [x9]
-        cbz     x10, 11f
-        cmp     x24, x10
-        b.hs    1b
-11:     str     x24, [x9]
+        mov     x0, x24                 // delayed: remember when to look again
+        bl      worker_due
         b       1b
-2:      cmp     x0, x20
-        b.hi    1b
-        b.lo    3f
-        cmp     x25, x21
-        b.hs    1b
-3:      mov     x20, x0
-        mov     x21, x25
-        la      x0, cur_name
+2:      la      x21, batch_keys
+        cmp     x20, #BATCH_MAX
+        b.hs    3f
+        add     x9, x21, x20, lsl #5    // room: append it and sift it up
+        stp     x25, x26, [x9, #BK_seq]
+        str     x20, [x9, #BK_slot]
+        mov     x0, x20
         mov     x1, x22
-        add     x2, x23, #1             // with its NUL
-        bl      memcpy
-        la      x9, cur_name_len
-        str     x23, [x9]
+        mov     x2, x23
+        bl      batch_name_set
+        mov     x0, x20
+        add     x20, x20, #1
+        bl      batch_sift_up
         b       1b
-5:      cmn     x20, #1
-        b.eq    8f
-        la      x9, queue_jobs_fd       // claim it
-        ldr     x0, [x9]
-        la      x1, cur_name
-        la      x9, queue_reserved_fd
-        ldr     x2, [x9]
-        la      x3, cur_name
-        mov     x4, #0
-        syscall SYS_renameat2
-        cmn     x0, #ENOENT
-        b.eq    .Lscan                  // another worker took it first
-        tbnz    x0, #63, 8f
-        la      x9, queue_reserved_fd
-        ldr     x0, [x9]
-        la      x1, cur_name
-        mov     x2, #O_RDWR
-        orr     x2, x2, #O_CLOEXEC
-        mov     x3, #0
-        syscall SYS_openat
-        tbnz    x0, #63, .Lscan
-        mov     x26, x0
-        la      x1, cur_rec
-        mov     x2, #JR_SIZE
-        mov     x3, #0
-        syscall SYS_pread64
+3:      ldp     x9, x10, [x21, #BK_seq] // full: it takes the newest one's place, if it is older
+        cmp     x25, x9
+        sbcs    xzr, x26, x10
+        b.hs    1b
+        stp     x25, x26, [x21, #BK_seq]
+        ldr     x0, [x21, #BK_slot]
+        mov     x1, x22
+        mov     x2, x23
+        bl      batch_name_set
+        mov     x0, #0
+        mov     x1, x20
+        bl      batch_sift_down
+        b       1b
+5:      mov     x21, x20                // heapsort: the newest to the end, then the next newest
+6:      cmp     x21, #1
+        b.ls    7f
+        sub     x21, x21, #1
+        la      x9, batch_keys
+        add     x10, x9, x21, lsl #5
+        ldp     q16, q17, [x9]
+        ldp     q18, q19, [x10]
+        stp     q18, q19, [x9]
+        stp     q16, q17, [x10]
+        mov     x0, #0
+        mov     x1, x21
+        bl      batch_sift_down
+        b       6b
+7:      la      x9, batch_len
+        stp     x20, xzr, [x9]          // batch_len, batch_pos
+        restore x25, x26
+        restore x23, x24
+        restore x21, x22
+        restore x19, x20
+        ret_fn
+
+// worker_events(): what inotify has seen since the last claim, read without waiting. A job that
+// goes before the rest of the batch (on a queue with more priority, or dispatched before a job
+// already in it) asks for a scan, as does a lost event; a delayed job moves next_due. Jobs that
+// go after the batch are found by the scan that follows it.
+fn worker_events
+        save    x19, x20
+        save    x21, x22
+        save    x23, x24
+        save    x25, x26
+        la      x9, inotify_fd
+        ldr     x19, [x9]
+        tbnz    x19, #63, 9f
+1:      mov     x0, x19
+        la      x1, events
+        mov     x2, #4096
+        syscall SYS_read
+        cmp     x0, #1
+        b.lt    9f                      // EAGAIN: that was all
+        la      x20, events
+        add     x21, x20, x0
+        bl      realtime
+        mov     x22, x0                 // now
+2:      cmp     x20, x21
+        b.hs    1b
+        ldr     w9, [x20, #4]           // struct inotify_event: wd, mask, cookie, len, name
+        ldr     w23, [x20, #12]
+        add     x24, x20, #16
+        add     x20, x24, x23           // the next one
+        tst     w9, #IN_Q_OVERFLOW
+        b.ne    7f
+        mov     x0, x24
+        mov     x1, x23
+        bl      strnlen                 // the name is padded with NULs
+        mov     x23, x0
         mov     x1, x0
-        la      x0, cur_rec
-        bl      job_record_valid
-        cbnz    x0, 6f
-        mov     x0, x26                 // not a job: drop it
-        syscall SYS_close
-        la      x9, queue_reserved_fd
-        ldr     x0, [x9]
-        la      x1, cur_name
-        mov     x2, #0
-        syscall SYS_unlinkat
-        b       .Lscan
-6:      la      x9, cur_rec             // one more attempt. The write stamps mtime: reserved_at.
-        ldr     x10, [x9, #JR_attempts]
-        add     x10, x10, #1
-        str     x10, [x9, #JR_attempts]
+        mov     x0, x24
+        bl      job_file_parse
+        cbz     x4, 2b
+        mov     x25, x0                 // available_at
+        mov     x26, x1                 // sequence
+        mov     x0, x2
+        mov     x1, x3
+        bl      worker_queue_index
+        tbnz    x0, #63, 2b             // not one of ours
+        cmp     x25, x22
+        b.ls    3f
+        mov     x0, x25                 // delayed
+        bl      worker_due
+        b       2b
+3:      mov     x25, x0                 // its queue's place
+        la      x9, batch_len
+        ldp     x10, x11, [x9]          // batch_len, batch_pos
+        cmp     x11, x10
+        b.hs    2b                      // the batch is used up: a scan comes anyway
+        la      x9, batch_keys          // before the newest in the batch?
+        sub     x10, x10, #1
+        add     x9, x9, x10, lsl #5
+        ldp     x10, x11, [x9, #BK_seq]
+        cmp     x26, x10
+        sbcs    xzr, x25, x11
+        b.hs    2b
         mov     x0, x26
-        add     x1, x9, #JR_attempts
-        mov     x2, #8
-        mov     x3, #JR_attempts
-        syscall SYS_pwrite64
-        la      x9, cur_fd
-        str     x26, [x9]
-        mov     x0, #1
-        b       9f
-8:      mov     x0, #0
+        mov     x1, x25
+        mov     x2, x24
+        mov     x3, x23
+        bl      batch_find
+        cbnz    x0, 2b                  // the batch has it: the scan saw it arrive
+7:      la      x9, scan_needed
+        mov     x10, #1
+        str     x10, [x9]
+        b       2b
 9:      restore x25, x26
         restore x23, x24
         restore x21, x22
         restore x19, x20
         ret_fn
+
+// worker_due(x0 available_at): next_due = the earlier of the two
+leaf worker_due
+        la      x9, next_due
+        ldr     x10, [x9]
+        cbz     x10, 1f
+        cmp     x0, x10
+        b.hs    2f
+1:      str     x0, [x9]
+2:      ret
+
+// batch_name_set(x0 slot, x1 name, x2 len): keep a file name in batch_names
+fn batch_name_set
+        la      x9, batch_names
+        add     x0, x9, x0, lsl #7      // BN_SIZE
+        str     x2, [x0, #BN_len]
+        add     x0, x0, #BN_name
+        add     x2, x2, #1              // with its NUL
+        bl      memcpy
+        ret_fn
+
+// batch_find(x0 sequence, x1 queue, x2 name, x3 len) -> x0 = 1 if the batch has that file
+fn batch_find
+        save    x19, x20
+        save    x21, x22
+        save    x23, x24
+        mov     x19, x0
+        mov     x20, x1
+        mov     x21, x2
+        mov     x22, x3
+        mov     x23, #0                 // a binary search for the first key not below it
+        la      x9, batch_len
+        ldr     x24, [x9]
+1:      cmp     x23, x24
+        b.hs    2f
+        add     x9, x23, x24
+        lsr     x9, x9, #1
+        la      x10, batch_keys
+        add     x10, x10, x9, lsl #5
+        ldp     x11, x12, [x10, #BK_seq]
+        cmp     x11, x19
+        sbcs    xzr, x12, x20
+        b.hs    11f
+        add     x23, x9, #1
+        b       1b
+11:     mov     x24, x9
+        b       1b
+2:      la      x9, batch_len           // then each key equal to it: is it this file?
+        ldr     x24, [x9]
+3:      cmp     x23, x24
+        b.hs    8f
+        la      x10, batch_keys
+        add     x10, x10, x23, lsl #5
+        ldp     x11, x12, [x10, #BK_seq]
+        cmp     x11, x19
+        b.ne    8f
+        cmp     x12, x20
+        b.ne    8f
+        ldr     x9, [x10, #BK_slot]
+        la      x10, batch_names
+        add     x10, x10, x9, lsl #7
+        ldr     x1, [x10, #BN_len]
+        add     x0, x10, #BN_name
+        mov     x2, x21
+        mov     x3, x22
+        bl      memeq
+        cbnz    x0, 9f
+        add     x23, x23, #1
+        b       3b
+8:      mov     x0, #0
+9:      restore x23, x24
+        restore x21, x22
+        restore x19, x20
+        ret_fn
+
+// batch_sift_up(x0 i): the max-heap property, from key i up. Keys compare as (queue, sequence).
+leaf batch_sift_up
+        la      x9, batch_keys
+1:      cbz     x0, 9f
+        sub     x10, x0, #1
+        lsr     x10, x10, #1            // its parent
+        add     x12, x9, x0, lsl #5
+        add     x13, x9, x10, lsl #5
+        ldp     x14, x15, [x12, #BK_seq]
+        ldp     x16, x17, [x13, #BK_seq]
+        cmp     x16, x14
+        sbcs    xzr, x17, x15           // parent - key
+        b.hs    9f
+        ldp     q16, q17, [x12]
+        ldp     q18, q19, [x13]
+        stp     q18, q19, [x12]
+        stp     q16, q17, [x13]
+        mov     x0, x10
+        b       1b
+9:      ret
+
+// batch_sift_down(x0 i, x1 n): the max-heap property, from key i down, in the first n keys
+leaf batch_sift_down
+        la      x9, batch_keys
+1:      lsl     x10, x0, #1
+        add     x10, x10, #1            // the left child
+        cmp     x10, x1
+        b.hs    9f
+        add     x11, x10, #1            // the right child, if it is the larger
+        cmp     x11, x1
+        b.hs    2f
+        add     x12, x9, x10, lsl #5
+        add     x13, x9, x11, lsl #5
+        ldp     x14, x15, [x12, #BK_seq]
+        ldp     x16, x17, [x13, #BK_seq]
+        cmp     x14, x16
+        sbcs    xzr, x15, x17           // left - right
+        b.hs    2f
+        mov     x10, x11
+2:      add     x12, x9, x0, lsl #5
+        add     x13, x9, x10, lsl #5
+        ldp     x14, x15, [x12, #BK_seq]
+        ldp     x16, x17, [x13, #BK_seq]
+        cmp     x14, x16
+        sbcs    xzr, x15, x17           // key - child
+        b.hs    9f
+        ldp     q16, q17, [x12]
+        ldp     q18, q19, [x13]
+        stp     q18, q19, [x12]
+        stp     q16, q17, [x13]
+        mov     x0, x10
+        b       1b
+9:      ret
 
 // worker_reclaim(): a reservation older than QUEUE_RETRY_AFTER seconds belongs to a worker that
 // died mid-job. Its job goes back to the end of the line; the attempt still counts.

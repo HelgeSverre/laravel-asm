@@ -465,3 +465,34 @@ test_make_job_writes_a_job_that_assembles() {
     assert_contains "$out" 'ERROR  app/Jobs/ProcessPodcast.s already exists.'
     rm -rf "$dir"
 }
+
+test_one_worker_drains_8000_jobs_without_a_scan_per_job() {
+    local dir i t0 elapsed server
+    dir=$(mktemp -d)                                    # an app of its own: 8,000 users stay out of the other tests
+    mkdir -p "$dir/storage/database" "$dir/storage/framework/sessions" "$dir/storage/logs"
+    printf 'APP_NAME=laravel-asm\nAPP_ENV=testing\nWORKERS=2\n' >"$dir/.env"
+    (cd "$dir" && "$BIN" migrate:fresh >/dev/null 2>&1)
+    (cd "$dir" && PORT=8091 exec "$BIN" serve >/dev/null 2>&1) &
+    server=$!
+    for _ in $(seq 50); do
+        curl -s -o /dev/null http://127.0.0.1:8091/up && break
+        sleep 0.05
+    done
+    for i in $(seq 8000); do
+        [ "$i" = 1 ] || echo next
+        printf 'url = "http://127.0.0.1:8091/api/users"\ndata = "name=Bulk+%d&email=bulk%d%%40example.com"\noutput = "/dev/null"\n' \
+            "$i" "$i"
+    done >"$dir/curl.cfg"
+    curl -s --parallel --parallel-max 16 -K "$dir/curl.cfg"
+    kill "$server"
+    wait "$server" 2>/dev/null
+    assert_equals 8000 "$(find "$dir/$QDIR/jobs" -type f | wc -l | tr -d ' ')"
+    t0=$(now_ms)
+    (cd "$dir" && "$BIN" queue:work --stop-when-empty >"$dir/worker.log")
+    elapsed=$(($(now_ms) - t0))
+    assert_equals 8000 "$(grep -c 'DONE' "$dir/worker.log")"
+    assert_equals 8000 "$(grep -c '^To: Bulk ' "$dir/$MAIL_LOG")"
+    # Scanning jobs/ for every claim made this quadratic: over 5 s on a laptop, longer on Graviton.
+    [ "$elapsed" -lt 2000 ] || fail "one worker took ${elapsed}ms to run 8,000 jobs"
+    rm -rf "$dir"
+}
