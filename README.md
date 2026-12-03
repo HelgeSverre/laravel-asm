@@ -9,7 +9,6 @@
 <img src="https://img.shields.io/badge/libc-none-lightgrey?style=flat-square" alt="libc: none">
 <img src="https://img.shields.io/badge/runtime-none-lightgrey?style=flat-square" alt="runtime: none">
 <img src="https://img.shields.io/badge/build-95%20ms-success?style=flat-square" alt="build: 95 ms">
-<img src="https://img.shields.io/badge/tests-86%20passing-success?style=flat-square" alt="tests: 86 passing">
 <img src="https://img.shields.io/badge/%2Fapi%2Fusers%2F1-5.4%C3%97%20Laravel%20Rust-ff2d20?style=flat-square" alt="/api/users/1: 5.4× Laravel Rust">
 <img src="https://img.shields.io/badge/instructions-32%20bits%20each-ff2d20?style=flat-square" alt="instructions: 32 bits each">
 <img src="https://img.shields.io/badge/PAC-signed%20returns-orange?style=flat-square" alt="PAC: signed returns">
@@ -691,7 +690,7 @@ test_posting_without_a_token_is_419() {
 | `assert_see`, `assert_dont_see`, `assert_body_is`   |                                                                          |
 | `assert_equals`, `assert_contains`, `fail`          |                                                                          |
 
-The suite has 86 tests covering the HTTP layer (keep-alive, pipelining, `HEAD`, malformed requests), the JSON API, Blade and the web screens, sessions and CSRF, and the console commands. `SecurityTest.sh` holds a regression for every finding of an adversarial review: request smuggling, header injection, slowloris, records forged inside other records, a shutdown that signalled the wrong process group. Each of those tests fails on the code it was written against.
+The suite covers the HTTP layer (keep-alive, pipelining, `HEAD`, malformed requests), the JSON API, Blade and the web screens, sessions and CSRF, and the console commands. `SecurityTest.sh` holds a regression for every finding of an adversarial review: request smuggling, header injection, slowloris, records forged inside other records, a shutdown that signalled the wrong process group. Each of those tests fails on the code it was written against.
 
 ---
 
