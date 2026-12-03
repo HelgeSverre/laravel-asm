@@ -547,11 +547,19 @@ fn sq_encode_cell
         b.ls    7f
         add     x25, x25, #1
 7:      add     x26, x26, x25           // P
-        mov     x0, x26
-        mov     x1, #0
-        bl      sq_local
-        cmp     x0, x26
-        b.lo    .Lrc_overflow
+        mov     x0, x26                 // the cell and its pointer take at most half a leaf, so a
+        bl      sq_varintlen            // split always has a way to put it next to its neighbours
+        mov     x23, x0
+        mov     x0, x21
+        bl      sq_varintlen
+        add     x9, x23, x0
+        add     x9, x9, x26
+        add     x9, x9, #2
+        la      x10, sq_usable
+        ldr     x10, [x10]
+        sub     x10, x10, #8
+        cmp     x9, x10, lsr #1
+        b.hi    .Lrc_overflow
         mov     x0, x22                 // the cell: P, rowid, then the record
         mov     x1, x26
         bl      sq_putvarint
@@ -615,7 +623,7 @@ fn sq_encode_cell
         restore x19, x20
         ret_fn
 .Lrc_overflow:
-        sq_error "SQLSTATE[HY000]: General error: the row is too big for one page. This driver reads overflow pages but does not write them."
+        sq_error "SQLSTATE[HY000]: General error: the row takes more than half a page. This driver reads overflow pages but does not write them."
 
 // ---------------------------------------------------------------------------------------------
 // Dates: 'YYYY-MM-DD HH:MM:SS', the way Laravel stores them in SQLite
