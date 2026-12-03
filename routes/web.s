@@ -13,3 +13,12 @@
         get     "/users/{user}",    UserController_show,      users.show
         delete  "/users/{user}",    UserController_destroy,   users.destroy
         get     "/dd",              DebugController_dd,       dd
+
+// routes/auth.php
+        get     "/register",  Auth_RegisteredUserController_create,       register,  RedirectIfAuthenticated
+        post    "/register",  Auth_RegisteredUserController_store,        ,          RedirectIfAuthenticated
+        get     "/login",     Auth_AuthenticatedSessionController_create, login,     RedirectIfAuthenticated
+        post    "/login",     Auth_AuthenticatedSessionController_store,  ,          RedirectIfAuthenticated
+        post    "/logout",    Auth_AuthenticatedSessionController_destroy, logout,   Authenticate
+
+        get     "/dashboard", DashboardController_index,                  dashboard, Authenticate

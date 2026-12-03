@@ -5,12 +5,12 @@
 ### Assembly for Artisans.
 
 <p>
-<img src="https://img.shields.io/badge/AArch64-hand--written-0091bd?style=flat-square" alt="AArch64: hand-written">
+<img src="https://img.shields.io/badge/language-AArch64%20assembly-0091bd?style=flat-square" alt="language: AArch64 assembly">
 <img src="https://img.shields.io/badge/libc-none-lightgrey?style=flat-square" alt="libc: none">
 <img src="https://img.shields.io/badge/runtime-none-lightgrey?style=flat-square" alt="runtime: none">
 <img src="https://img.shields.io/badge/build-95%20ms-success?style=flat-square" alt="build: 95 ms">
 <a href="https://github.com/HelgeSverre/laravel-asm/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/HelgeSverre/laravel-asm/tests.yml?branch=main&style=flat-square&label=tests" alt="tests"></a>
-<img src="https://img.shields.io/badge/%2Fapi%2Fusers%2F1-5.4%C3%97%20Laravel%20Rust-ff2d20?style=flat-square" alt="/api/users/1: 5.4× Laravel Rust">
+<img src="https://img.shields.io/badge/SQLite%20%2Fapi%2Fusers%2F1-3.6%C3%97%20Laravel%20Rust-ff2d20?style=flat-square" alt="SQLite /api/users/1: 3.6× Laravel Rust">
 <img src="https://img.shields.io/badge/instructions-32%20bits%20each-ff2d20?style=flat-square" alt="instructions: 32 bits each">
 <img src="https://img.shields.io/badge/PAC-signed%20returns-orange?style=flat-square" alt="PAC: signed returns">
 <img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="license: MIT">
@@ -32,13 +32,14 @@
 
 <table>
 <tr><th></th><th>Laravel for AArch64</th><th>Laravel Rust</th><th>Laravel Go</th><th>Laravel (PHP, Octane)</th></tr>
-<tr><td><code>GET /api/users/1</code></td><td>🏆 <b>103,426 req/s</b></td><td>19,317 req/s</td><td>9,302 req/s</td><td>924 req/s</td></tr>
-<tr><td><code>GET /up</code></td><td>🏆 <b>157,780 req/s</b></td><td>71,340 req/s</td><td>37,595 req/s</td><td>1,218 req/s</td></tr>
-<tr><td>Peak memory</td><td>🏆 <b>2.2 MiB</b></td><td>32.0 MiB</td><td>13.1 MiB</td><td>126.3 MiB</td></tr>
-<tr><td>Docker image</td><td>🏆 <b>606 KB</b></td><td>195 MB</td><td>182 MB</td><td>1.01 GB</td></tr>
+<tr><td><code>GET /api/users/1</code>, SQLite</td><td>🏆 <b>64,465 req/s</b></td><td>17,668 req/s</td><td>9,415 req/s</td><td>950 req/s</td></tr>
+<tr><td><code>GET /api/users/1</code>, flat file</td><td>🏆 <b>119,790 req/s</b></td><td>—</td><td>—</td><td>—</td></tr>
+<tr><td><code>GET /up</code></td><td>🏆 <b>156,739 req/s</b></td><td>72,454 req/s</td><td>38,265 req/s</td><td>1,153 req/s</td></tr>
+<tr><td>Peak memory</td><td>🏆 <b>2.3 MiB</b></td><td>31.7 MiB</td><td>13.3 MiB</td><td>110.6 MiB</td></tr>
+<tr><td>Docker image</td><td>🏆 <b>679 KB</b></td><td>195 MB</td><td>182 MB</td><td>1.01 GB</td></tr>
 </table>
 
-<sub>One CPU and 1 GB per server, 64 keep-alive connections, median of three 15-second runs, on AWS Graviton4 (EC2 c8g.4xlarge). <a href="#performance">Full benchmark</a> · Run it yourself: <code>./armtisan benchmark</code></sub>
+<sub>One CPU and 1 GB per server, 64 keep-alive connections, median of three 15-second runs, on AWS Graviton4 (EC2 c8g.4xlarge). The others always use SQLite; the flat-file row is our default driver. <a href="#performance">Full benchmark</a> · Run it yourself: <code>./armtisan benchmark</code></sub>
 
 </div>
 
@@ -57,7 +58,7 @@ Laravel now ships in Rust and in Go. The Rust announcement asked the right quest
 
 > If humans aren't writing code anymore … does it make sense to use languages that pay a measurable price to accommodate us humans?
 
-We agree, so we removed the language. Laravel for AArch64 is a static Linux ELF written by hand in AArch64 assembly. It has no libc, no allocator and no garbage collector, and it speaks to the kernel through `svc #0`. Out of the box, it provides:
+We agree, so we removed the language. Laravel for AArch64 is a static Linux ELF written in AArch64 assembly. It has no libc, no allocator and no garbage collector, and it speaks to the kernel through `svc #0`. Out of the box, it provides:
 
 - 🛣️ **Expressive routing** with `{parameters}`, named routes and middleware groups, registered at link time.
 - 🧅 **Middleware** that really is an onion: every layer is a stack frame.
@@ -71,7 +72,7 @@ We agree, so we removed the language. Laravel for AArch64 is a static Linux ELF 
 ## Why AArch64?
 
 - **Laravel's production target is already AArch64.** Laravel Cloud runs on AWS Graviton, and Laravel's own Rust benchmark ran on a single Graviton vCPU.
-- **A regular instruction set.** Every instruction is 32 bits wide and there are thirty-one general-purpose registers, so hand-written code stays readable and can be checked mechanically: `armtisan lint` verifies every instruction in the binary.
+- **A regular instruction set.** Every instruction is 32 bits wide and there are thirty-one general-purpose registers, so the source stays readable and can be checked mechanically: `armtisan lint` verifies every instruction in the binary.
 - **Ten callee-saved registers.** x19 through x28 survive every call, so a controller can keep its working state in registers for the whole request.
 - **Pointer authentication.** Every function signs its return address with `paciasp` and checks it with `autiasp`. On Graviton3 and newer that protects every return; on CPUs without the feature the instructions are NOPs.
 
@@ -642,8 +643,8 @@ The driver implements the SQLite file format directly, without the SQLite librar
 
 ```bash
 sqlite3 storage/database/database.sqlite 'SELECT id, name, created_at FROM users'
-sqlite3 storage/database/database.sqlite "INSERT INTO users (name, email, created_at, updated_at)
-    VALUES ('Sophie Wilson', 'sophie@example.com', datetime('now'), datetime('now'))"
+sqlite3 storage/database/database.sqlite "INSERT INTO users (name, email, password, created_at, updated_at)
+    VALUES ('Sophie Wilson', 'sophie@example.com', '', datetime('now'), datetime('now'))"
 ```
 
 Rows inserted by another client appear in `User::all()` and `User::find()`. Text longer than its field is cut to the field's size, and a `NULL` timestamp is `null` in JSON and blank in Blade. A timestamp stored as an integer is read as Unix seconds.
@@ -695,6 +696,191 @@ This runs the whole suite against SQLite. The three tests that edit `users.db` b
 Setting `DB_TEST_CRASH=1` makes a write transaction kill its own process right after it writes its first database page, which leaves a hot journal behind. The suite uses it to check that both `sqlite3` and the driver roll such a transaction back.
 
 The driver lives in `framework/src/Database/SQLite/`: `Pager.s` handles the file, locks, page cache, freelist and journal, `BTree.s` the table b-trees, `Record.s` the record format and the conversion to and from structs, and `Connection.s` the schema and the Eloquent entry points.
+
+---
+
+## Authentication
+
+Laravel for AArch64 includes the session authentication of a Laravel Breeze application: registration, login, logout, and a dashboard that only logged-in users can reach. Passwords are stored as bcrypt hashes in the format of PHP's `password_hash()`, so hashes can move between this application and a PHP application in either direction.
+
+### Configuration
+
+The guard logs in the model that is declared `authenticatable`:
+
+```asm
+// app/Models/User.s
+        .include "framework/include/laravel.inc"
+
+        model   User, users
+        field   User, name, STRING, 64
+        field   User, email, STRING, 128
+        field   User, password, STRING, 60, hidden
+        endmodel User
+
+        authenticatable User
+```
+
+`authenticatable` takes the place of the `users` provider in `config/auth.php`. The model needs an `email` field and a `password` field of at least 60 bytes. A field marked `hidden` is left out of `model_json`, `collection_json` and `@json`, as the attributes in a model's `$hidden` property are.
+
+| Variable        | Default | Description                                                                 |
+| --------------- | ------- | --------------------------------------------------------------------------- |
+| `BCRYPT_ROUNDS` | `12`    | The bcrypt cost, from 4 to 31. Each step doubles the time a hash takes.     |
+
+A hash runs on the worker that handles the request, and each worker is a single-threaded event loop. While a worker hashes a password, the other connections assigned to it wait. At cost 12, Laravel's default and the default here, one hash takes about 215 ms in the dev container on Apple Silicon (`htpasswd -B` takes 209 ms for the same cost there), so every registration and every login attempt holds its worker for that long. Choose the cost with that in mind. The test suite sets `BCRYPT_ROUNDS=4`.
+
+When a user logs in with a password whose hash was made at a different cost, the password is hashed again at the configured cost and saved, as Laravel does on login.
+
+The seeder gives every seeded user the password `password`.
+
+### Routes
+
+The routes are those of Breeze's `routes/auth.php`, in `routes/web.s`:
+
+```asm
+        get     "/register",  Auth_RegisteredUserController_create,       register,  RedirectIfAuthenticated
+        post    "/register",  Auth_RegisteredUserController_store,        ,          RedirectIfAuthenticated
+        get     "/login",     Auth_AuthenticatedSessionController_create, login,     RedirectIfAuthenticated
+        post    "/login",     Auth_AuthenticatedSessionController_store,  ,          RedirectIfAuthenticated
+        post    "/logout",    Auth_AuthenticatedSessionController_destroy, logout,   Authenticate
+
+        get     "/dashboard", DashboardController_index,                  dashboard, Authenticate
+```
+
+A route may be left without a name, as `POST /register` and `POST /login` are; `route:list` then prints the action alone.
+
+**Registration** validates the form, creates the user with the password hashed, logs the new user in and redirects to the dashboard:
+
+| Field      | Rules                                              |
+| ---------- | -------------------------------------------------- |
+| `name`     | `required`, `max:64`                               |
+| `email`    | `required`, `lowercase`, `email`, `max:128`, `unique:users` |
+| `password` | `required`, `confirmed`, `min:8`                   |
+
+**Login** validates `email` (`required`, `email`) and `password` (`required`), checks the [throttle](#login-throttling), and calls `Auth::attempt()`. Wrong credentials redirect back with "These credentials do not match our records." on the `email` field and the email address as old input. On success the session is regenerated and the user is sent to `redirect()->intended(route('dashboard'))`.
+
+**Logout** logs the user out, invalidates the session, regenerates the CSRF token and redirects to `/`.
+
+The validation rules used here are available to any form request:
+
+| Rule           | Function                                                                  |
+| -------------- | ------------------------------------------------------------------------- |
+| `min:N`        | `validate_min(value, N, field)`. Strings are measured in UTF-8 characters, as `mb_strlen()` measures them. |
+| `confirmed`    | `validate_confirmed(value, field)`. Compares with `<field>_confirmation`. |
+| `lowercase`    | `validate_lowercase(value, field)`                                        |
+| `unique:table` | `validate_unique(model, column offset, column size, value, field)`        |
+
+### Protecting Routes
+
+`Authenticate` is Laravel's `auth` middleware and `RedirectIfAuthenticated` is `guest`. Add them to a route as you would any route middleware:
+
+```asm
+        get     "/settings", SettingsController_edit, settings.edit, Authenticate
+```
+
+`Authenticate` lets a logged-in user through. A guest is redirected to `route('login')`, and for a `GET` request the URL they asked for, path and query string, is kept in the session as `url.intended`. After a successful login, `intended()` sends the user there once, then forgets it. A request that expects JSON, either under `/api` or with `Accept: application/json`, gets `401` with the body `{"message":"Unauthenticated."}` instead of a redirect.
+
+`RedirectIfAuthenticated` sends a logged-in user to `route('dashboard')`, or to `/` when there is no route of that name, and lets guests through.
+
+Both middleware read the session, so they belong on routes in the `web` group. Routes in the `api` group have no session: `Authenticate` on an API route answers every request with `401`.
+
+### Retrieving the Authenticated User
+
+In Blade:
+
+```blade
+@auth
+<span>{{ auth()->user()->name }}</span>
+<form method="POST" action="{{ route('logout') }}">
+@csrf
+<button type="submit">Log out</button>
+</form>
+@else
+<a href="{{ route('login') }}">Log in</a>
+<a href="{{ route('register') }}">Register</a>
+@endauth
+```
+
+| Syntax                                              | Notes                                                         |
+| --------------------------------------------------- | ------------------------------------------------------------- |
+| `@auth`, `@else`, `@endauth`                        | The first part for a logged-in user, the `@else` part for a guest. |
+| `@guest`, `@else`, `@endguest`                      | The reverse.                                                  |
+| `auth()->check()`, `auth()->guest()`                | `1` or `0`.                                                   |
+| `auth()->id()`                                      | The user's id, or `null` for a guest.                         |
+| `auth()->user()`, `auth()->user()->name`            | The user as a record, or one of its attributes. `null` for a guest. |
+
+`@auth('web')` and `@guest('web')` are accepted; `web` is the only guard. Blocks nest, and an `@else` belongs to the innermost `@if`, `@auth` or `@guest` around it.
+
+In assembly:
+
+| Laravel                                          | Laravel for AArch64                                                      |
+| ------------------------------------------------ | ------------------------------------------------------------------------ |
+| `Auth::user()`                                   | `bl auth_user` → `x0` record, or `0`                                     |
+| `Auth::check()`                                  | `bl auth_check` → `x0`                                                   |
+| `Auth::id()`                                     | `bl auth_id` → `x0`, or `0`                                              |
+| `Auth::attempt(['email' => ..., 'password' => ...])` | `bl auth_attempt` (`x0, x1` email, `x2, x3` password) → `x0` = `1` or `0` |
+| `Auth::login($user)`                             | `bl auth_login` (`x0` record)                                            |
+| `Auth::logout()`                                 | `bl auth_logout`                                                         |
+| `redirect()->intended($default)`                 | `bl auth_redirect_intended` (`x0, x1` default URL)                       |
+| `$request->session()->regenerate()`              | `bl session_regenerate`                                                  |
+| `$request->session()->invalidate()`              | `bl session_invalidate`                                                  |
+| `$request->session()->regenerateToken()`         | `bl session_regenerate_token`                                            |
+
+The user is read from the table once per request, the first time it is asked for. A session whose user has since been deleted is treated as a guest's.
+
+### Sessions and CSRF Tokens
+
+The session keeps the id of the logged-in user. Logging in moves the session to a new id and deletes the file under the old one, so a session id obtained before the login is of no use after it. The login controller then regenerates the session once more, which also gives it a new CSRF token. Logging out empties the session, moves it to a new id, deletes the old file and regenerates the CSRF token.
+
+The `password`, `password_confirmation` and `current_password` inputs are never trimmed, and are never flashed to the session as old input when validation fails, as with Laravel's `TrimStrings` middleware and the exception handler's `$dontFlash`.
+
+### Hashing
+
+Passwords are hashed with bcrypt, implemented in AArch64 in `framework/src/Hashing/Bcrypt.s`. A hash is 60 characters: `$2y$`, the two-digit cost, `$`, 22 characters of salt from 16 bytes of `getrandom(2)`, and 31 characters of hash.
+
+| Laravel                     | Laravel for AArch64                                                       |
+| --------------------------- | ------------------------------------------------------------------------- |
+| `Hash::make($value)`        | `bl password_hash` (`x0, x1` value) → `x0, x1` the hash                   |
+| `Hash::check($value, $hash)` | `bl password_verify` (`x0, x1` value, `x2, x3` hash) → `x0` = `1` or `0` |
+| `Hash::needsRehash($hash)`  | `bl password_needs_rehash` (`x0, x1` hash) → `x0`                         |
+
+```bash
+./armtisan hash:make 'my password'
+./armtisan hash:check 'my password' '$2y$12$...'      # prints true or false; exits 0 or 1
+```
+
+As in PHP:
+
+- `$2y$` and `$2b$` hashes are accepted, since they are the same algorithm. `$2a$`, `$2x$`, costs outside 4 to 31 and malformed hashes are rejected.
+- Only the first 72 bytes of a password are used.
+- The computed hash is compared with the stored one in constant time.
+
+A login with an email address that belongs to no user still computes one hash, against a fixed dummy hash, so the response takes as long as it does for a wrong password.
+
+Blowfish's initial P-array and S-boxes are the first 8,336 hexadecimal digits of the fractional part of π. `tools/gen-blowfish.mjs` computes them with Machin's formula, checks the first and last word of each table against the values published with Blowfish, and writes `framework/src/Hashing/data/blowfish.s`:
+
+```bash
+node tools/gen-blowfish.mjs
+```
+
+### Login Throttling
+
+As in Breeze's `LoginRequest`, a login is refused after five failed attempts within a minute for the same email address and IP address. The sixth attempt fails, even with the right password, with "Too many login attempts. Please try again in N seconds." The count starts at the first failed attempt and lasts 60 seconds, and a successful login clears it.
+
+The throttle key is the lower-cased email address, `|`, and the client's IP address. Counts are kept the way Laravel's file cache store keeps them: one file per key in `storage/framework/cache/`, named after the SHA-1 of the key. Each file holds the number of failed attempts and the time the minute ends. Every read and update of a file holds an `flock` on it, so the workers of one server, and several servers that share the `storage` directory, all count the same attempts. The directory is created when it is first needed.
+
+The IP address is the address of the TCP peer. Behind a reverse proxy, every client therefore shares the proxy's address and its throttle.
+
+### Not Supported
+
+- "Remember me". A login lasts as long as its session, which expires after 120 minutes without a request, and there is no `remember_token`.
+- Email verification, password reset, password confirmation and profile management.
+- API tokens. `web` is the only guard, and API routes have no session.
+- Authorization: gates and policies.
+- Authentication events such as `Registered`, `Login` and `Lockout`.
+- Trusted proxies. `X-Forwarded-For` is not read.
+- A unique index. `unique:users` reads the table, so two registrations with the same email address at the same moment can both succeed.
+- Expiring throttle files. A file whose minute is over is ignored, and deleted only by a successful login for its key.
+- `lowercase` and the throttle key lower-case ASCII letters only, and the throttle key is not transliterated.
 
 ---
 
@@ -975,27 +1161,28 @@ The suite covers the HTTP layer (keep-alive, pipelining, `HEAD`, malformed reque
 Every framework gets the same box: one CPU and 1 GB of memory in its own container, the same two endpoints, and the same ten seeded users. The load generator ([oha](https://github.com/hatoo/oha) 1.17.0) holds 64 keep-alive connections on its own CPUs, warms up for five seconds, then runs three 15-second rounds; the table shows the medians. Laravel Rust and Laravel Go are the official `laravel new --rust` and `--go` apps on SQLite, built with Laravel's own benchmark profile. Laravel PHP runs on Octane with FrankenPHP, four workers and `php artisan optimize`.
 
 <!-- BENCHMARK-RESULTS -->
-| Framework                           | Endpoint        | Requests / sec | p50      | p99      | Peak memory |
-| ----------------------------------- | --------------- | -------------: | -------: | -------: | ----------: |
-| **Laravel for AArch64**             | `/api/users/1`  | **103,426**    | 0.60 ms  | 1.19 ms  | **2.0 MiB** |
-| Laravel Rust                        | `/api/users/1`  | 19,317         | 3.29 ms  | 3.52 ms  | 32.0 MiB    |
-| Laravel Go                          | `/api/users/1`  | 9,302          | 6.40 ms  | 8.82 ms  | 13.1 MiB    |
-| Laravel (PHP, Octane + FrankenPHP)  | `/api/users/1`  | 924            | 68.50 ms | 93.83 ms | 126.3 MiB   |
-| **Laravel for AArch64**             | `/up`           | **157,780**    | 0.39 ms  | 0.78 ms  | **2.2 MiB** |
-| Laravel Rust                        | `/up`           | 71,340         | 0.91 ms  | 1.00 ms  | 18.2 MiB    |
-| Laravel Go                          | `/up`           | 37,595         | 1.69 ms  | 4.05 ms  | 9.7 MiB     |
-| Laravel (PHP, Octane + FrankenPHP)  | `/up`           | 1,218          | 52.81 ms | 76.21 ms | 120.6 MiB   |
+| Framework                           | Endpoint        | Database  | Requests / sec | p50      | p99      | Peak memory |
+| ----------------------------------- | --------------- | --------- | -------------: | -------: | -------: | ----------: |
+| **Laravel for AArch64**             | `/api/users/1`  | SQLite    | **64,465**     | 0.98 ms  | 1.05 ms  | **2.3 MiB** |
+| Laravel Rust                        | `/api/users/1`  | SQLite    | 17,668         | 3.62 ms  | 3.79 ms  | 31.7 MiB    |
+| Laravel Go                          | `/api/users/1`  | SQLite    | 9,415          | 6.31 ms  | 8.77 ms  | 13.3 MiB    |
+| Laravel (PHP, Octane + FrankenPHP)  | `/api/users/1`  | SQLite    | 950            | 66.66 ms | 91.46 ms | 110.6 MiB   |
+| **Laravel for AArch64**             | `/api/users/1`  | flat file | **119,790**    | 0.52 ms  | 1.03 ms  | **1.7 MiB** |
+| **Laravel for AArch64**             | `/up`           |           | **156,739**    | 0.39 ms  | 0.80 ms  | **2.0 MiB** |
+| Laravel Rust                        | `/up`           |           | 72,454         | 0.89 ms  | 0.99 ms  | 18.5 MiB    |
+| Laravel Go                          | `/up`           |           | 38,265         | 1.67 ms  | 3.96 ms  | 9.9 MiB     |
+| Laravel (PHP, Octane + FrankenPHP)  | `/up`           |           | 1,153          | 56.36 ms | 76.49 ms | 109.9 MiB   |
 
-<sub>Run [`20261203T213116Z`](benchmarks/results/20261203T213116Z/), commit `92fe1db`, on an EC2 c8g.4xlarge (Graviton4, Neoverse-V2). Every row from the same run; no request failed.</sub>
+<sub>Run [`20261203T215856Z`](benchmarks/results/20261203T215856Z/), commit `628e3df`, on an EC2 c8g.4xlarge (Graviton4, Neoverse-V2). Every row from the same run; no request failed.</sub>
 <!-- /BENCHMARK-RESULTS -->
 
-On `/api/users/1`, the route that reads a database, Laravel for AArch64 serves 5.4 times as many requests as Laravel Rust, at under a fifth of the median latency, in a sixteenth of the memory.
+On `/api/users/1`, the route that reads a database, every framework reads the user from a SQLite database. Laravel for AArch64 serves 3.6 times as many requests as Laravel Rust, at under a third of the median latency, in 2.3 MiB of memory against 31.7 MiB. With its default flat-file driver, where `find()` is a single `pread`, it serves 6.8 times as many.
 
-On `/up` it serves 2.2 times as many. `/up` does almost no work in any of these frameworks, so it mostly measures what each pays per request on the way through the kernel. Each worker is an `epoll` loop that, under load, reads, routes and writes without ever sleeping, so a request costs a `read`, a `writev` and a share of one `epoll_pwait`, and no context switch. The server was prefork until this run: one process per connection, woken for every request. On the same instance that version lost `/up` to Laravel Rust, 45,378 requests per second against 65,529 ([run `20261203T210710Z`](benchmarks/results/20261203T210710Z/)); the event loop is 3.5 times as fast.
+On `/up` it serves 2.2 times as many. `/up` does almost no work in any of these frameworks, so it mostly measures what each pays per request on the way through the kernel. Each worker is an `epoll` loop that, under load, reads, routes and writes without ever sleeping, so a request costs a `read`, a `writev` and a share of one `epoll_pwait`, and no context switch. The server was prefork until this version: one process per connection, woken for every request. On the same instance that version lost `/up` to Laravel Rust, 45,378 requests per second against 65,529 ([run `20261203T210710Z`](benchmarks/results/20261203T210710Z/)); the event loop is 3.5 times as fast.
 
 Caveats:
 
-- Our users route reads a fixed-width file; the others query SQLite.
+- On SQLite, our driver reads the file format directly and parses no SQL; the others send a SQL query through their ORM and the SQLite library.
 - `/up` does different work in every framework.
 - Each server gets one pinned vCPU of a 16-vCPU instance, and the load generator runs on four others over the Docker bridge. Laravel's published benchmark used a 1-vCPU instance and a 20-minute k6 ramp capped at 2,000 requests per second across the network, so its numbers are not comparable with these.
 
@@ -1093,9 +1280,9 @@ Laravel for AArch64 is in **early development**.
 | `armtisan lint`                            | ✅ Shipped             |
 | `epoll` event loop                         | ✅ Shipped             |
 | SQLite driver                              | ✅ Shipped             |
+| Authentication                             | ✅ Shipped             |
 | Queues                                     | ✅ Shipped             |
 | Branch Target Identification route guards  | 🗓️ Planned             |
-| Authentication                             | 🗓️ Planned             |
 | Laravel Cloud deployment                   | 💭 Under consideration |
 | x86-64 support                             | 🚫 Not planned         |
 

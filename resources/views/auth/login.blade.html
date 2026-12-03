@@ -1,0 +1,28 @@
+@extends('layouts.app')
+
+@section('title', 'Log in')
+
+@section('content')
+<h1>Log in</h1>
+<form method="POST" action="{{ route('login') }}" class="card narrow">
+@csrf
+<div class="field">
+<label for="email">Email</label>
+<input type="email" id="email" name="email" value="{{ old('email') }}" maxlength="128" autocomplete="username" required autofocus>
+@error('email')
+<p>{{ $message }}</p>
+@enderror
+</div>
+<div class="field">
+<label for="password">Password</label>
+<input type="password" id="password" name="password" autocomplete="current-password" required>
+@error('password')
+<p>{{ $message }}</p>
+@enderror
+</div>
+<div class="actions">
+<a class="muted" href="{{ route('register') }}">Need an account?</a>
+<button type="submit">Log in</button>
+</div>
+</form>
+@endsection

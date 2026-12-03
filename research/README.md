@@ -28,7 +28,7 @@ Per-system reports: [report-official.md](report-official.md) (Laravel Go/Rust la
 | | laravel-cobol | Dava96 x86 | laravel-binary | Laravel Rust | **laravel-asm (proposed)** |
 |---|---|---|---|---|---|
 | Working app | ✅ | ❌ | ✅ | ✅ | ✅ (core proven) |
-| Readable source | ✅ | ❌ (compiler output) | ❌ (binary only) | ✅ | ✅ hand-written `.S` |
+| Readable source | ✅ | ❌ (compiler output) | ❌ (binary only) | ✅ | ✅ `.s` source |
 | ISA | — | x86-64 | x86-64 | any | **AArch64** |
 | Benchmark | ✅ vs PHP (loses) | fictional | ✅ vs PHP | ✅ vs PHP | vs **Laravel Rust** |
 | Blade | ✅ subset | fictional | ✅ | ❌ (Jinja) | ✅ build-time compiled |

@@ -835,3 +835,162 @@ fn request_expects_json
         ret_fn
 2:      mov     x0, #1
         ret_fn
+
+// input_is_password(x0 key, x1 len) -> x0 = 1 for password, password_confirmation and
+// current_password. TrimStrings leaves these as typed, and they are never flashed back as old
+// input (the exception handler's $dontFlash).
+fn input_is_password
+        save    x19, x20
+        mov     x19, x0
+        mov     x20, x1
+        lit     x2, x3, "password"
+        bl      memeq
+        cbnz    x0, 9f
+        mov     x0, x19
+        mov     x1, x20
+        lit     x2, x3, "password_confirmation"
+        bl      memeq
+        cbnz    x0, 9f
+        mov     x0, x19
+        mov     x1, x20
+        lit     x2, x3, "current_password"
+        bl      memeq
+9:      restore x19, x20
+        ret_fn
+
+// form_without_passwords(x0 data, x1 len) -> x0, x1 = the urlencoded data, copied into the arena
+// without its password inputs: $request->except($dontFlash)
+fn form_without_passwords
+        save    x19, x20
+        save    x21, x22
+        save    x23, x24
+        mov     x19, x0                 // cursor
+        add     x20, x0, x1             // end
+        mov     x0, x1
+        bl      arena_alloc
+        mov     x21, x0                 // the copy
+        mov     x22, x0                 // where the next pair goes
+1:      cmp     x19, x20
+        b.hs    9f
+        mov     x0, x19                 // the pair ends at '&' or the end
+        sub     x1, x20, x19
+        mov     w2, #'&'
+        bl      memchr
+        sub     x9, x20, x19
+        tbz     x0, #63, 2f
+        mov     x0, x9
+2:      mov     x23, x0
+        mov     x0, x19                 // its key ends at '='
+        mov     x1, x23
+        mov     w2, #'='
+        bl      memchr
+        tbz     x0, #63, 3f
+        mov     x0, x23
+3:      mov     x1, x0
+        mov     x0, x19
+        bl      input_is_password
+        cbnz    x0, 5f
+        cmp     x22, x21
+        b.eq    4f
+        mov     w9, #'&'
+        strb    w9, [x22], #1
+4:      mov     x0, x22
+        mov     x1, x19
+        mov     x2, x23
+        bl      memcpy
+        add     x22, x22, x23
+5:      add     x19, x19, x23
+        add     x19, x19, #1
+        b       1b
+9:      mov     x0, x21
+        sub     x1, x22, x21
+        restore x23, x24
+        restore x21, x22
+        restore x19, x20
+        ret_fn
+
+        .bss
+        .balign 8
+peer_addr:      .skip 32                // struct sockaddr_in6 is 28 bytes
+peer_len:       .skip 8
+        .text
+
+// request_ip() -> x0, x1 = $request->ip(), as text in the arena (x1 = 0 if the socket has no
+// peer). An IPv4 client of the dual-stack socket arrives as ::ffff:a.b.c.d and reads a.b.c.d;
+// other IPv6 addresses are written as eight groups, without :: shortening.
+fn request_ip
+        save    x19, x20
+        save    x21, x22
+        la      x9, request
+        ldr     x0, [x9, #REQ_fd]
+        la      x1, peer_addr
+        la      x2, peer_len
+        mov     w9, #32
+        str     w9, [x2]
+        syscall SYS_getpeername
+        mov     x19, #0
+        mov     x20, #0
+        tbnz    x0, #63, 9f
+        mov     x0, #48
+        bl      arena_alloc
+        mov     x19, x0                 // the text
+        mov     x20, x0                 // its cursor
+        la      x21, peer_addr
+        ldrh    w9, [x21]               // sa_family
+        cmp     w9, #AF_INET
+        b.ne    1f
+        add     x22, x21, #4            // sin_addr
+        b       3f
+1:      cmp     w9, #AF_INET6
+        b.ne    8f
+        ldr     x9, [x21, #8]           // ::ffff:a.b.c.d? Ten zero bytes, then ff ff
+        ldrh    w10, [x21, #16]
+        orr     x9, x9, x10
+        cbnz    x9, 5f
+        ldrh    w10, [x21, #18]
+        mov     w11, #0xffff
+        cmp     w10, w11
+        b.ne    5f
+        add     x22, x21, #20
+3:      mov     x21, #0                 // a.b.c.d
+4:      ldrb    w0, [x22, x21]
+        mov     x1, x20
+        bl      u64_to_dec
+        add     x20, x20, x0
+        add     x21, x21, #1
+        cmp     x21, #4
+        b.hs    8f
+        mov     w9, #'.'
+        strb    w9, [x20], #1
+        b       4b
+5:      add     x22, x21, #8            // sin6_addr: eight big-endian groups
+        mov     x21, #0
+6:      ldrh    w10, [x22, x21, lsl #1]
+        rev16   w10, w10
+        mov     w11, #12                // hex, without leading zeros
+        mov     w12, #0                 // a digit written yet?
+7:      lsr     w13, w10, w11
+        and     w13, w13, #15
+        orr     w12, w12, w13
+        cmp     w11, #0
+        ccmp    w12, #0, #0, ne         // a leading zero, unless it is the last digit
+        b.eq    71f
+        add     w14, w13, #'0'
+        add     w15, w13, #('a' - 10)
+        cmp     w13, #10
+        csel    w13, w14, w15, lo
+        strb    w13, [x20], #1
+71:     subs    w11, w11, #4
+        b.pl    7b
+        add     x21, x21, #1
+        cmp     x21, #8
+        b.hs    8f
+        mov     w13, #':'
+        strb    w13, [x20], #1
+        b       6b
+8:      sub     x20, x20, x19
+9:      mov     x0, x19
+        mov     x1, x20
+        restore x21, x22
+        restore x19, x20
+        ret_fn
