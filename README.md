@@ -367,7 +367,9 @@ The server supports HTTP/1.1 keep-alive, pipelining, `HEAD` and HTTP/1.0 clients
 | `response()->noContent()`                | `status 204`                                          |
 | `->withCookie(...)`                      | `bl response_header` with `"Set-Cookie"`              |
 
-Every response leaves in a single `writev`. The body is capped at 1 MiB. A response that outgrows it becomes a `507 Insufficient Storage` rather than a truncated `200` or a write past the end of the buffer. A `204` carries no `Content-Type` and no `Content-Length`, as RFC 9110 asks.
+A response that fits the 1 MiB output buffer leaves in a single `writev`, with a `Content-Length`. A larger one streams. The first time the buffer fills, the status line and headers go out with `Transfer-Encoding: chunked`, then the buffer goes out as a chunk. This repeats each time it fills again, and a zero-length chunk ends the body. Keep-alive and pipelining carry on as usual afterwards. An HTTP/1.0 client gets the body without chunk framing and `Connection: close`, and the connection closes after the body. A `HEAD` request gets the headers only.
+
+Once the headers have gone out they are final, as in PHP once output has started. A header or cookie set after that point is lost, which is why `StartSession` writes its cookie before it calls the next layer. An error after the first chunk can no longer become an error page. The connection closes without the final chunk, so the client sees an incomplete response and not one that looks complete. A `204` carries no `Content-Type` and no `Content-Length`, as RFC 9110 asks.
 
 ### Views & Blade
 
@@ -961,7 +963,9 @@ test_posting_without_a_token_is_419() {
 | `assert_see`, `assert_dont_see`, `assert_body_is`   |                                                                          |
 | `assert_equals`, `assert_contains`, `fail`          |                                                                          |
 
-The suite covers the HTTP layer (keep-alive, pipelining, `HEAD`, malformed requests), the JSON API, Blade and the web screens, sessions and CSRF, and the console commands. `SecurityTest.sh` holds a regression for every finding of an adversarial review: request smuggling, header injection, slowloris, records forged inside other records, a shutdown that signalled the wrong process group. Each of those tests fails on the code it was written against.
+The suite covers the HTTP layer (keep-alive, pipelining, `HEAD`, malformed requests, responses streamed past the output buffer to fast, slow and HTTP/1.0 clients), the JSON API, Blade and the web screens, sessions and CSRF, and the console commands. `SecurityTest.sh` holds a regression for every finding of an adversarial review: request smuggling, header injection, slowloris, records forged inside other records, a shutdown that signalled the wrong process group. Each of those tests fails on the code it was written against.
+
+Setting `STREAM_TEST_ABORT=1` makes a request abort with a `500` right after its first chunk has gone out. The suite uses it to check that such a response ends without the final chunk and that the worker goes on serving.
 
 ---
 
@@ -1024,10 +1028,10 @@ The binary is static and depends on nothing but a Linux kernel, so you may also 
 #### The Request Lifecycle
 
 1. **The supervisor** binds a non-blocking socket (IPv6 dual-stack, falling back to IPv4) and `clone`s `WORKERS` processes, one per CPU unless told otherwise. Workers die with their parent (`PR_SET_PDEATHSIG`), the supervisor respawns any that crash, and on `SIGTERM` it signals the workers it forked, by pid, and no one else.
-2. **A worker** is an `epoll` event loop. New connections wake one worker at a time (`EPOLLEXCLUSIVE`); each connection gets a 64 KiB buffer, indexed by its file descriptor, that holds partial reads and pipelined requests. Under load the loop never sleeps, so a request costs no context switch. A response the socket cannot take yet is parked in an `mmap`'d buffer and finished on `EPOLLOUT`, while the worker goes on serving everyone else. Once a second, a sweep closes keep-alive connections idle for five seconds and readers that stopped reading, and sends a `408` to any request that has taken longer than `REQUEST_TIMEOUT` to arrive. Time comes from the generic timer (`cntvct_el0`), with no syscall.
+2. **A worker** is an `epoll` event loop. New connections wake one worker at a time (`EPOLLEXCLUSIVE`); each connection gets a 64 KiB buffer, indexed by its file descriptor, that holds partial reads and pipelined requests. Under load the loop never sleeps, so a request costs no context switch. A response the socket cannot take yet is parked in an `mmap`'d buffer and finished on `EPOLLOUT`, while the worker goes on serving everyone else. A streamed response keeps adding to that buffer, which grows with `mremap` up to 64 MiB; a client that falls further behind is disconnected. Once a second, a sweep closes keep-alive connections idle for five seconds and readers that stopped reading, and sends a `408` to any request that has taken longer than `REQUEST_TIMEOUT` to arrive. Time comes from the generic timer (`cntvct_el0`), with no syscall.
 3. **The kernel** parses the request in place, resets the per-request arena, applies method spoofing and asks the router for a route.
 4. **The pipeline** runs the global middleware, the group's middleware, the route's middleware and the controller, each one calling the next with `bl`.
-5. **The response** is written with a single `writev`: status line, headers and body.
+5. **The response** is written with a single `writev`: status line, headers and body. A body that outgrows the output buffer goes out in chunks while the controller is still writing it.
 6. If anything along the way executes `udf`, `brk` or a bad load, **the signal handler** renders the error, restores the stack pointer saved in step 3 and lands back in the kernel: the signal handler is the framework's `try`/`catch`.
 
 #### The Service Container
@@ -1036,7 +1040,7 @@ The binary is static and depends on nothing but a Linux kernel, so you may also 
 
 #### State
 
-A worker runs one request at a time, so `request` and `response` are each a fixed address, and every allocation comes from a 4 MiB arena that is reset between requests. Allocate more than that and you get a `507 Insufficient Storage`.
+A worker runs one request at a time, so `request` and `response` are each a fixed address, and every allocation comes from a 4 MiB arena that is reset between requests. Allocate more than that and you get a `507 Insufficient Storage`, or, once a response has started streaming, a connection closed before the final chunk. The arena, not the output buffer, sets how large a response can get.
 
 ### Directory Structure
 
