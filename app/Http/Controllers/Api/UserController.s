@@ -34,10 +34,13 @@ controller Api_UserController_show
         bl      response_json
         ret_fn
 
-// POST /api/users: return User::create($request->validated()) with 201
+// POST /api/users: return User::create($request->validated()) with 201, and queue the welcome
+// email
 controller Api_UserController_store
         save    x19, x20
         bl      StoreUserRequest_create
+        bl      u64_to_str
+        dispatch SendWelcomeEmail       // SendWelcomeEmail::dispatch($user->id)
         status  201
         bl      response_json
         la      x0, User_model

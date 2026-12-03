@@ -22,13 +22,14 @@ controller UserController_create
         view    "users.create"
         ret_fn
 
-// POST /users: create, flash, redirect to the new user
+// POST /users: create, queue the welcome email, flash, redirect to the new user
 controller UserController_store
         save    x19, x20
         bl      StoreUserRequest_create
         bl      u64_to_str
         mov     x19, x0
         mov     x20, x1
+        dispatch SendWelcomeEmail       // SendWelcomeEmail::dispatch($user->id)
         lit     x2, x3, "User created."
         flash   "status"
         mov     x2, x19
