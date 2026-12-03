@@ -58,7 +58,7 @@ case "${1:-list}" in
         ;;
     test)
         build
-        dev "$IMAGE" bash tests/run.sh "${@:2}"
+        dev ${DB_CONNECTION:+-e DB_CONNECTION="$DB_CONNECTION"} "$IMAGE" bash tests/run.sh "${@:2}"
         ;;
     lint)
         build

@@ -78,7 +78,11 @@ patch_db() { # patch_db OFFSET 'printf bytes': overwrite users.db in place
     printf "$2" | dd of=storage/database/users.db bs=1 seek="$1" conv=notrunc status=none
 }
 
+# The two forged-record tests patch users.db at a record's byte offset: they are about the flat-file
+# driver's fixed-width layout, which a SQLite database does not have. SqliteTest checks what the
+# SQLite file has to survive instead.
 test_a_record_forged_inside_a_field_is_unreachable() {
+    [ "$DRIVER" = sqlite ] && { skip "patches users.db, a flat-file table"; return; }
     post /api/users -d 'name=Victim&email=victim@example.com'
     local r id offset
     r=$(grep -o '"id":[0-9]*' <<< "$BODY" | cut -d: -f2)
@@ -93,6 +97,7 @@ test_a_record_forged_inside_a_field_is_unreachable() {
 }
 
 test_a_slot_holding_another_id_is_not_found() {
+    [ "$DRIVER" = sqlite ] && { skip "patches users.db, a flat-file table"; return; }
     post /api/users -d 'name=Moved&email=moved@example.com'
     local r
     r=$(grep -o '"id":[0-9]*' <<< "$BODY" | cut -d: -f2)
@@ -219,6 +224,9 @@ test_production_error_pages_show_only_the_status() {
 }
 
 test_the_welcome_page_counts_without_loading_the_table() {
+    # Deleted flat-file records pad users.db past the arena. SqliteTest counts a table too big for
+    # the arena instead.
+    [ "$DRIVER" = sqlite ] && { skip "pads users.db, a flat-file table"; return; }
     local db=storage/database/users.db size before
     size=$(stat -c %s "$db")
     get /
@@ -230,9 +238,14 @@ test_the_welcome_page_counts_without_loading_the_table() {
     assert_see "$before"
 }
 
+db_file() { # the file the current driver keeps the users in
+    if [ "$DRIVER" = sqlite ]; then echo storage/database/database.sqlite; else echo storage/database/users.db; fi
+}
+
 test_a_body_larger_than_the_output_buffer_is_507() {
-    local db=storage/database/users.db size cfg=$WORK/bulk.curl name email
-    size=$(stat -c %s "$db")
+    local db cfg=$WORK/bulk.curl name email
+    db=$(db_file)
+    cp "$db" "$WORK/before-bulk"
     name=$(printf '%%26%.0s' $(seq 64))                 # every & escapes to five bytes
     email="$(printf '%%26%.0s' $(seq 120))@x.io"
     for i in $(seq 1000); do
@@ -241,7 +254,7 @@ test_a_body_larger_than_the_output_buffer_is_507() {
     done > "$cfg"
     curl -s -K "$cfg"
     get /users
-    truncate -s "$size" "$db"
+    cp "$WORK/before-bulk" "$db"                        # and the thousand users are gone again
     assert_status 507
     assert_see "Insufficient Storage"
     get /users
