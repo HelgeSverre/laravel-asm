@@ -1,0 +1,12 @@
+// app/Http/Middleware/{{ name }}.s
+//
+// Register it in app/Http/Kernel.s (global_middleware or a middleware_group),
+// or per route:   get "/path", Controller_action, route.name, {{ name }}
+
+        .include "framework/include/laravel.inc"
+
+middleware {{ name }}
+        // before the controller
+        next
+        // after the controller
+        ret_fn

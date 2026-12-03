@@ -13,7 +13,12 @@ VIEWS := $(shell find resources/views -name '*.blade.html' | sort)
 
 all: build/armtisan
 
-build/armtisan: $(OBJS) build/obj/views.o build/obj/symbols.o
+# Make cannot see a deleted source file; this stamp changes whenever the file list does.
+build/sources: FORCE
+	@mkdir -p build
+	@echo '$(SRCS) $(VIEWS)' | cmp -s - $@ || echo '$(SRCS) $(VIEWS)' > $@
+
+build/armtisan: $(OBJS) build/obj/views.o build/obj/symbols.o build/sources
 	$(LD) -static -o $@ $(OBJS) build/obj/views.o build/obj/symbols.o
 	@size=$$(wc -c < $@); echo "  BUILT  build/armtisan ($$size bytes)"
 
@@ -21,7 +26,7 @@ build/obj/%.o: %.s $(DEPS)
 	@mkdir -p $(dir $@)
 	$(AS) $(ASFLAGS) -o $@ $<
 
-build/views.s: $(VIEWS) tools/views.sh
+build/views.s: $(VIEWS) tools/views.sh build/sources
 	@mkdir -p build
 	sh tools/views.sh $(VIEWS) > $@
 
@@ -32,11 +37,12 @@ build/obj/symbols-empty.o: tools/symbols-empty.s
 	@mkdir -p build/obj
 	$(AS) -o $@ $<
 
-build/symbols.s: $(OBJS) build/obj/views.o build/obj/symbols-empty.o tools/symbols.sh
+build/symbols.s: $(OBJS) build/obj/views.o build/obj/symbols-empty.o tools/symbols.sh build/sources
 	$(LD) -static -o build/pass1 $(OBJS) build/obj/views.o build/obj/symbols-empty.o
 	$(NM) -n build/pass1 | sh tools/symbols.sh > $@
 
 build/obj/symbols.o: build/symbols.s
 	$(AS) -o $@ $<
 
-.PHONY: all
+.PHONY: all FORCE
+FORCE:

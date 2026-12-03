@@ -1,0 +1,10 @@
+// app/Models/{{ name }}.s
+//
+// The schema is the struct. Include this file wherever you use it. A migration creates the table:
+//   database/migrations/<date>_create_{{ table }}_table.s:   migration <name>, {{ name }}
+
+        .include "framework/include/laravel.inc"
+
+        model   {{ name }}, {{ table }}
+        field   {{ name }}, name, STRING, 64
+        endmodel {{ name }}

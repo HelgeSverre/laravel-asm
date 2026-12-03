@@ -1,0 +1,9 @@
+// app/Http/Controllers/{{ name }}.s
+//
+// Route it in routes/web.s:   get "/path", {{ name }}_index, route.name
+
+        .include "framework/include/laravel.inc"
+
+controller {{ name }}_index
+        out     "<h1>{{ name }}</h1>\n"
+        ret_fn

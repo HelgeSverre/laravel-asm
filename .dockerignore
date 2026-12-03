@@ -1,0 +1,10 @@
+build
+storage/database/*
+storage/framework/sessions/*
+.git
+.claude
+research
+poc
+arm-docs
+benchmarks/results
+.env
