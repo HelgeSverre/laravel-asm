@@ -1,0 +1,29 @@
+
+  Dropping all tables ............................................ 3.04ms DONE
+
+   INFO  Preparing database.  
+
+  Creating migration table ....................................... 8.72ms DONE
+
+   INFO  Running migrations.  
+
+  0001_01_01_000000_create_users_table .......................... 51.51ms DONE
+  0001_01_01_000001_create_cache_table .......................... 27.87ms DONE
+  0001_01_01_000002_create_jobs_table ........................... 41.49ms DONE
+  2026_12_03_231941_create_personal_access_tokens_table ......... 27.46ms DONE
+
+
+   INFO  Seeding database.  
+
+
+   INFO  Server running….  
+
+
+  Local: http://0.0.0.0:8000 
+
+  Press Ctrl+C to stop the server
+
+   WARN  HTTP/2 skipped because it requires TLS.  
+
+   WARN  HTTP/3 skipped because it requires TLS.  
+

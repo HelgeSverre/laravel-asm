@@ -1,0 +1,4 @@
+binutils=GNU assembler (GNU Binutils) 2.42
+armtisan_bytes=686608
+armtisan_sha256=3c55944ff122c90797b914653490ed2c35204b5646d71ce019e2d6cbd37196f1
+entrypoint_bytes=856
