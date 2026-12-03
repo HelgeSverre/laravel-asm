@@ -167,7 +167,7 @@ test_sqlite_a_write_by_sqlite3_between_two_requests_to_one_worker_is_seen() {
     api GET /api/users/11
     assert_status 404
     sq "UPDATE users SET name = 'Renamed' WHERE id = 1;
-        INSERT INTO users (id, name, email) VALUES (11, 'From the CLI', 'cli@example.com');"
+        INSERT INTO users (id, name, email, password) VALUES (11, 'From the CLI', 'cli@example.com', '');"
     api GET /api/users/1                                # the cached leaf is stale: the header says so
     assert_see '"name":"Renamed"'
     api GET /api/users/11
