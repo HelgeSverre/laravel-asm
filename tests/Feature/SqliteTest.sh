@@ -372,3 +372,38 @@ test_sqlite_what_the_driver_refuses_it_refuses_out_loud() {
     sq_ok
     assert_equals 10 "$(sq 'SELECT count(*) FROM users;')"
 }
+
+test_sqlite_a_tree_sqlite3_built_and_pruned_is_read_and_written() {
+    sq_fresh built "$(shm_dir)"
+    sq "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+        INSERT INTO users (name, email, created_at, updated_at)
+        SELECT substr(hex(randomblob(32)), 1 + abs(random()) % 63), lower(hex(randomblob(1 + i % 50))) || '@example.com',
+               CASE WHEN i % 5 = 0 THEN 1700000000 ELSE datetime(1700000000 + i * 60, 'unixepoch') END, NULL
+        FROM n;
+        DELETE FROM users WHERE id % 3 = 0;"          # freeblocks, and sqlite3's own rebalancing
+    local expected id gone
+    sq_serve
+    for id in 1 2 4 1000 1501 2999 3010; do
+        expected=$(sq "SELECT '{\"id\":' || id || ',\"name\":\"' || name || '\",\"email\":\"' || email || '\",' FROM users WHERE id = $id;")
+        api GET "/api/users/$id"
+        assert_status 200
+        assert_contains "$BODY" "$expected"
+    done
+    api GET /api/users/20
+    assert_see '"created_at":"2023-11-14T22:13:20.000000Z","updated_at":null}'   # unix seconds, read as such
+    api GET /api/users/21
+    assert_status 404
+    api GET /
+    assert_see '<dd class="mono">2007</dd>'
+    gone=$(sq 'SELECT count(*) FROM users WHERE id % 4 = 1;')
+    sq_curl_deletes 4 $(sq 'SELECT id FROM users WHERE id % 4 = 1;')
+    sq_run_streams
+    assert_equals "204x$gone " "$CODES"
+    sq_curl_posts 300 4 grown
+    sq_run_streams
+    sq_stop
+    assert_equals "201x300 " "$CODES"
+    sq_ok
+    assert_equals "$((2007 - gone + 300))" "$(sq 'SELECT count(*) FROM users;')"
+    rm -f "$SQ_DB"
+}
