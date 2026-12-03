@@ -8,7 +8,9 @@
 //   a bad load  ->  SIGSEGV   ->  500, with the faulting address.
 //
 // In a request, the handler renders the error page and lands back in kernel_handle by
-// resetting sp to abort_sp: a longjmp, without the jmp_buf.
+// resetting sp to abort_sp: a longjmp, without the jmp_buf. Code that wants to survive a throw
+// of its own (queue:work, around each job) sets catch_pc, catch_sp and catch_fp: the handler
+// lands there instead, with the status in x0, and clears catch_pc. That is the try/catch.
 
         .include "framework/include/laravel.inc"
 
@@ -36,6 +38,12 @@ exc_uctx:       .skip 8
 abort_message:  .skip 16                // (ptr, len) shown on the error page
         .global abort_field
 abort_field:    .skip 16                // (ptr, len) the field that failed validation
+        .global catch_pc
+catch_pc:       .skip 8                 // where a throw lands, or 0 for the default handling
+        .global catch_sp
+catch_sp:       .skip 8                 // the stack pointer it lands with
+        .global catch_fp
+catch_fp:       .skip 8                 // and the frame pointer: right after catch_sp, for one ldp
 
         .text
 
@@ -134,7 +142,24 @@ fn exception_handler
         la      x9, exc_kind
         str     x25, [x9]
 
-        la      x9, in_request
+        la      x9, catch_pc            // inside a try: land there
+        ldr     x26, [x9]
+        cbz     x26, 12f
+        str     xzr, [x9]               // a catch takes one throw
+        cmp     x25, #KIND_DD           // dd() still dumps, to stdout
+        b.ne    11f
+        bl      render_dump_text
+        mov     x0, #1
+        bl      out_flush
+11:     la      x9, in_exception
+        str     xzr, [x9]
+        la      x9, catch_sp
+        ldp     x10, x29, [x9]
+        mov     sp, x10
+        mov     x0, x24
+        br      x26
+
+12:     la      x9, in_request
         ldr     x9, [x9]
         cbz     x9, .Lconsole
 
