@@ -239,7 +239,8 @@ fn auth_home
 // ---------------------------------------------------------------------------------------------
 
 // Authenticate (`auth`): guests are sent to route('login'), with the URL they wanted kept for
-// intended(); a request that expects JSON gets 401 {"message":"Unauthenticated."}.
+// intended(); a request that expects JSON gets 401 {"message":"Unauthenticated."}, with or
+// without APP_DEBUG.
 middleware Authenticate
         bl      auth_user
         cbz     x0, 1f
@@ -252,10 +253,11 @@ middleware Authenticate
         mov     x3, #0
         redirect_route login
         ret_fn
-2:      lit     x0, x1, "Unauthenticated."
-        la      x9, abort_message
-        stp     x0, x1, [x9]
-        abort   401
+2:      mov     x0, #401                // the Handler's unauthenticated(): the message, nothing more
+        bl      response_status
+        bl      response_json
+        out     "{\"message\":\"Unauthenticated.\"}"
+        ret_fn
 
 // RedirectIfAuthenticated (`guest`): a logged-in user has no business on the login and
 // registration screens, and is sent to the dashboard

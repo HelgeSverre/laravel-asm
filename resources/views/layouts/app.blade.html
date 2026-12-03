@@ -60,7 +60,11 @@ footer{color:var(--muted);font-size:13px;padding-bottom:32px}
 <a href="/api/users">API</a>
 @auth
 <a href="{{ route('dashboard') }}">Dashboard</a>
+@if (auth()->user()->name)
 <span class="user">{{ auth()->user()->name }}</span>
+@else
+<span class="user">{{ auth()->user()->email }}</span>
+@endif
 <form class="inline" method="POST" action="{{ route('logout') }}">
 @csrf
 <button type="submit" class="link">Log out</button>
