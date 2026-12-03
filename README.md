@@ -133,7 +133,7 @@ All of the configuration lives in `.env`. The process environment wins over the 
 | `APP_ENV`   | `production`  | Shown by `armtisan about`.                                                                    |
 | `APP_DEBUG` | `false`       | When `true`, error pages and JSON errors include the faulting instruction, its symbol and any `5xx` message. When `false`, they say the status and nothing else. |
 | `PORT`      | `8000`        | The port `armtisan serve` listens on. With `./armtisan serve`, use `APP_PORT` for the port on your machine instead. |
-| `WORKERS`   | `64`          | Prefork workers, at most 1,024. Each worker serves one connection at a time, so set it to your peak number of connections. |
+| `WORKERS`   | one per CPU   | Worker processes, at most 1,024. Each is an `epoll` event loop serving up to 1,024 connections. |
 | `REQUEST_TIMEOUT` | `10`    | Seconds a client has to deliver a whole request. One that trickles in gets a `408`.           |
 | `SESSION_LOTTERY` | `2`     | Requests in a hundred that sweep expired session files: Laravel's `[2, 100]` lottery.         |
 
@@ -627,7 +627,7 @@ Factories are macros. You may find that you prefer it.
 | ---------------------------------------------------------- | ------------------------------------------------------------------- |
 | `./armtisan`, `./armtisan list`                            | List the commands the binary knows                                  |
 | `./armtisan build`                                         | Assemble and link `build/armtisan` (about 95 ms)                    |
-| `./armtisan serve`                                         | Start the prefork server on [localhost:8000](http://localhost:8000) |
+| `./armtisan serve`                                         | Start the server on [localhost:8000](http://localhost:8000)         |
 | `./armtisan migrate`, `migrate:fresh [--seed]`, `db:seed`  | Create, drop and seed the tables                                    |
 | `./armtisan route:list`                                    | List every route, sorted by URI                                     |
 | `./armtisan make:controller Name`                          | Write `app/Http/Controllers/Name.s` from `stubs/`                   |
@@ -752,8 +752,8 @@ The binary is static and depends on nothing but a Linux kernel, so you may also 
 
 #### The Request Lifecycle
 
-1. **The supervisor** binds the socket (IPv6 dual-stack, falling back to IPv4) and `clone`s `WORKERS` processes. Workers die with their parent (`PR_SET_PDEATHSIG`), the supervisor respawns any that crash, and on `SIGTERM` it signals the workers it forked, by pid, and no one else.
-2. **A worker** `accept4`s a connection and reads into a 64 KiB buffer, handling partial reads, keep-alive, pipelined requests and `Expect: 100-continue`. The whole request has `REQUEST_TIMEOUT` seconds to arrive, timed with the generic timer (`cntvct_el0`, no syscall), and a client that stops reading is cut off by `SO_SNDTIMEO`.
+1. **The supervisor** binds a non-blocking socket (IPv6 dual-stack, falling back to IPv4) and `clone`s `WORKERS` processes, one per CPU unless told otherwise. Workers die with their parent (`PR_SET_PDEATHSIG`), the supervisor respawns any that crash, and on `SIGTERM` it signals the workers it forked, by pid, and no one else.
+2. **A worker** is an `epoll` event loop. New connections wake one worker at a time (`EPOLLEXCLUSIVE`); each connection gets a 64 KiB buffer, indexed by its file descriptor, that holds partial reads and pipelined requests. Under load the loop never sleeps, so a request costs no context switch. A response the socket cannot take yet is parked in an `mmap`'d buffer and finished on `EPOLLOUT`, while the worker goes on serving everyone else. Once a second, a sweep closes keep-alive connections idle for five seconds and readers that stopped reading, and sends a `408` to any request that has taken longer than `REQUEST_TIMEOUT` to arrive. Time comes from the generic timer (`cntvct_el0`), with no syscall.
 3. **The kernel** parses the request in place, resets the per-request arena, applies method spoofing and asks the router for a route.
 4. **The pipeline** runs the global middleware, the group's middleware, the route's middleware and the controller, each one calling the next with `bl`.
 5. **The response** is written with a single `writev`: status line, headers and body.
@@ -765,7 +765,7 @@ The binary is static and depends on nothing but a Linux kernel, so you may also 
 
 #### State
 
-A worker handles one request at a time, so `request` and `response` are each a fixed address, and every allocation comes from a 4 MiB arena that is reset between requests. Allocate more than that and you get a `507 Insufficient Storage`.
+A worker runs one request at a time, so `request` and `response` are each a fixed address, and every allocation comes from a 4 MiB arena that is reset between requests. Allocate more than that and you get a `507 Insufficient Storage`.
 
 ### Directory Structure
 
@@ -814,8 +814,8 @@ Laravel for AArch64 is in **early development**.
 | Sessions, CSRF, validation                 | ✅ Shipped             |
 | `udf #404`, `brk #0xdd`                    | ✅ Shipped             |
 | `armtisan lint`                            | ✅ Shipped             |
+| `epoll` event loop                         | ✅ Shipped             |
 | SQLite driver                              | 🚧 In progress         |
-| Octane mode (`epoll`)                      | 🗓️ Planned             |
 | Branch Target Identification route guards  | 🗓️ Planned             |
 | Authentication                             | 🗓️ Planned             |
 | Queues                                     | 🗓️ Planned             |
