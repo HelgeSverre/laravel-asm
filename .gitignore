@@ -1,6 +1,7 @@
 build/
 storage/database/*
 storage/framework/sessions/*
+storage/framework/queue/
 storage/logs/*
 !storage/**/.gitkeep
 .env

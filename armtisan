@@ -34,6 +34,7 @@ stub() { # stub <kind> <Name>
         controller) dir=app/Http/Controllers ;;
         middleware) dir=app/Http/Middleware ;;
         model) dir=app/Models ;;
+        job) dir=app/Jobs ;;
     esac
     target="$dir/${name//\\//}.s"
     if [ -e "$target" ]; then
@@ -68,7 +69,7 @@ case "${1:-list}" in
         build
         exec bash benchmarks/run.sh "${@:2}"
         ;;
-    make:controller | make:middleware | make:model)
+    make:controller | make:middleware | make:model | make:job)
         stub "${1#make:}" "${2:-}"
         ;;
     shell)

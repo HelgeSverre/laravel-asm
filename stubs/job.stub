@@ -1,0 +1,13 @@
+// app/Jobs/{{ name }}.s
+//
+// Dispatch it from a controller or a command, with the payload in x0 and its length in x1:
+//   dispatch {{ name }}
+// Workers run it:   ./armtisan queue:work
+
+        .include "framework/include/laravel.inc"
+
+        job     {{ name }}
+
+// handle(x0 payload, x1 length, x2 attempts)
+fn {{ name }}_handle
+        ret_fn

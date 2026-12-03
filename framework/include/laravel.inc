@@ -424,6 +424,82 @@ kernel_middleware:
         .endm
 
 // ---------------------------------------------------------------------------------------------
+// Queues
+//
+//   job      SendWelcomeEmail                        // App\Jobs\SendWelcomeEmail
+//   job      ProcessPodcast, tries=5, backoff=10     // public $tries = 5; public $backoff = 10;
+//
+//   dispatch SendWelcomeEmail                        // x0, x1 = the payload
+//   dispatch SendWelcomeEmail, queue=emails, delay=60 // ->onQueue('emails')->delay(60)
+//
+// The handler is <Name>_handle(x0 payload, x1 length, x2 attempts). Return to finish the job;
+// abort (or fault) to fail it.
+// ---------------------------------------------------------------------------------------------
+
+// A job class: 40 bytes in section `jobs`
+        .set JB_name, 0
+        .set JB_name_len, 8
+        .set JB_handler, 16
+        .set JB_tries, 24               // -1: the worker's --tries
+        .set JB_backoff, 32             // -1: the worker's --backoff
+        .set JB_SIZE, 40
+        .set JOB_PAYLOAD_MAX, 1024
+
+// A queued job on disk: one 2,048-byte file per job in storage/framework/queue/
+        .set JR_magic, 0
+        .set JR_attempts, 8
+        .set JR_available_at, 16        // nanoseconds since the epoch
+        .set JR_created_at, 24          // seconds since the epoch
+        .set JR_failed_at, 32           // seconds since the epoch
+        .set JR_failed_ns, 40
+        .set JR_seq, 48                 // dispatch order: nanoseconds since the epoch
+        .set JR_payload_len, 56
+        .set JR_name_len, 64
+        .set JR_queue_len, 72
+        .set JR_exception_len, 80
+        .set JR_uuid, 88                // 36 characters
+        .set JR_name, 128
+        .set JR_NAME_MAX, 128
+        .set JR_queue, 256
+        .set JR_QUEUE_MAX, 32
+        .set JR_exception, 320
+        .set JR_EXCEPTION_MAX, 704
+        .set JR_payload, 1024
+        .set JR_SIZE, 2048
+
+        .macro  job name, tries=-1, backoff=-1
+        .pushsection .rodata.jobs, "a"
+.Ljn\@: .ascii  "App"
+        .byte   0x5c
+        .ascii  "Jobs"
+        .byte   0x5c
+        .ascii  "\name"
+.Ljne\@:
+        .popsection
+        .pushsection jobs, "a"
+        .balign 8
+        .global \name\()_job
+\name\()_job:
+        .quad   .Ljn\@, .Ljne\@ - .Ljn\@, \name\()_handle, \tries, \backoff
+        .popsection
+        .endm
+
+// dispatch Name[, queue=name][, delay=seconds]: x0, x1 = the payload. x0 = the job's UUID
+// (36 characters) on return, or 0 when QUEUE_CONNECTION=sync ran it on the spot. For a queue
+// or a delay known only at run time, call queue_dispatch: x2 job, x3/x4 queue, x5 delay.
+        .macro  dispatch name, queue=, delay=0
+        la      x2, \name\()_job
+        .ifb    \queue
+        mov     x3, #0
+        mov     x4, #0
+        .else
+        lit     x3, x4, "\queue"
+        .endif
+        ldr     x5, =\delay
+        bl      queue_dispatch
+        .endm
+
+// ---------------------------------------------------------------------------------------------
 // Responses and requests
 // ---------------------------------------------------------------------------------------------
 
