@@ -21,6 +21,6 @@ FROM scratch
 COPY --from=entrypoint /out/ /
 COPY --from=armtisan armtisan /app/armtisan
 WORKDIR /app
-ENV PORT=8000 WORKERS=64
+ENV PORT=8000
 EXPOSE 8000
 ENTRYPOINT ["/entrypoint"]

@@ -13,6 +13,7 @@ response:       .skip 64
 hdr_buf:        .skip HDR_CAP
 head_buf:       .skip HDR_CAP + 512
 iov:            .skip 32
+send_sent:      .skip 8                 // bytes the last short write got out
 
         .text
 
@@ -145,7 +146,8 @@ fn status_text
 3:      ldp     x0, x1, [x9, #8]
         ret_fn
 
-// response_send(x0 fd, x1 keepalive) -> x0 = 0, or negative on a write error.
+// response_send(x0 fd, x1 keepalive) -> x0 = 0 when all of it went out, 1 when the socket
+// took only part (x1 = bytes left: response_copy_rest saves them), negative on an error.
 // One writev: status line + headers in head_buf, the body straight from out_buf.
 fn response_send
         save    x19, x20
@@ -242,29 +244,18 @@ fn response_send
         mov     x1, x9
         mov     x2, #2
         syscall SYS_writev
-        tbnz    x0, #63, 9f
+        cmn     x0, #EAGAIN             // the socket took nothing yet
+        b.ne    1f
+        mov     x0, #0
+1:      tbnz    x0, #63, 9f
         cmp     x0, x23
         b.eq    8f
-        // a short write: push out the rest with write()
-        mov     x24, x0                 // bytes sent
-2:      cmp     x24, x23
-        b.hs    8f
-        la      x9, iov
-        ldp     x10, x11, [x9]          // head part
-        cmp     x24, x11
-        b.hs    3f
-        add     x1, x10, x24
-        sub     x2, x11, x24
-        b       4f
-3:      ldp     x12, x13, [x9, #16]     // body part
-        sub     x14, x24, x11
-        add     x1, x12, x14
-        sub     x2, x13, x14
-4:      mov     x0, x19
-        syscall SYS_write
-        tbnz    x0, #63, 9f
-        add     x24, x24, x0
-        b       2b
+        // a short write on a non-blocking socket: the caller keeps the rest (response_copy_rest)
+        la      x9, send_sent
+        str     x0, [x9]
+        sub     x1, x23, x0
+        mov     x0, #1
+        b       9f
 8:      mov     x0, #0
 9:      restore x23, x24
         restore x21, x22
@@ -305,3 +296,33 @@ status_table:
         reason  503, "Service Unavailable"
         reason  507, "Insufficient Storage"
         .quad   0
+
+// response_copy_rest(x0 dst): copy what the last response_send could not send to dst
+fn response_copy_rest
+        save    x19, x20
+        save    x21, x22
+        mov     x19, x0
+        la      x9, send_sent
+        ldr     x20, [x9]
+        la      x9, iov
+        ldp     x10, x11, [x9]          // the head
+        cmp     x20, x11
+        b.hs    1f
+        add     x1, x10, x20
+        sub     x2, x11, x20
+        mov     x21, x2
+        mov     x0, x19
+        bl      memcpy
+        add     x19, x19, x21
+        mov     x20, #0                 // all of the body is left
+        b       2f
+1:      sub     x20, x20, x11           // part of the body went out
+2:      la      x9, iov
+        ldp     x1, x2, [x9, #16]
+        add     x1, x1, x20
+        sub     x2, x2, x20
+        mov     x0, x19
+        bl      memcpy
+        restore x21, x22
+        restore x19, x20
+        ret_fn

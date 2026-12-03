@@ -604,16 +604,16 @@ fn now
         add     sp, sp, #16
         ret_fn
 
-// hrtime() -> x0 = monotonic nanoseconds
+// hrtime() -> x0 = monotonic nanoseconds, from the generic timer: no syscall
 fn hrtime
-        sub     sp, sp, #16
-        mov     x0, #1                  // CLOCK_MONOTONIC
-        mov     x1, sp
-        syscall SYS_clock_gettime
-        ldp     x9, x10, [sp]
-        ldr     x11, =1000000000
-        madd    x0, x9, x11, x10
-        add     sp, sp, #16
+        mrs     x9, cntvct_el0
+        mrs     x10, cntfrq_el0
+        udiv    x11, x9, x10            // whole seconds
+        msub    x12, x11, x10, x9       // and the ticks left over
+        ldr     x13, =1000000000
+        mul     x12, x12, x13
+        udiv    x12, x12, x10
+        madd    x0, x11, x13, x12
         ret_fn
 
 // civil(x0 unix) -> x0 year, x1 month, x2 day, x3 hour, x4 minute, x5 second

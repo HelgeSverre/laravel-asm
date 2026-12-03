@@ -10,6 +10,9 @@
 // ---------------------------------------------------------------------------------------------
 // Syscalls (Linux arm64, asm-generic numbering: svc #0, number in x8, -errno in x0)
 // ---------------------------------------------------------------------------------------------
+        .set SYS_epoll_create1, 20
+        .set SYS_epoll_ctl, 21
+        .set SYS_epoll_pwait, 22
         .set SYS_flock, 32
         .set SYS_mkdirat, 34
         .set SYS_unlinkat, 35
@@ -37,7 +40,9 @@
         .set SYS_bind, 200
         .set SYS_listen, 201
         .set SYS_setsockopt, 208
+        .set SYS_munmap, 215
         .set SYS_clone, 220
+        .set SYS_mmap, 222
         .set SYS_accept4, 242
         .set SYS_wait4, 260
         .set SYS_getrandom, 278
@@ -57,9 +62,24 @@
         .set EINTR, 4
         .set EAGAIN, 11
 
+        .set EPOLL_CTL_ADD, 1
+        .set EPOLL_CTL_DEL, 2
+        .set EPOLL_CTL_MOD, 3
+        .set EPOLLIN, 0x1
+        .set EPOLLOUT, 0x4
+        .set EPOLLERR, 0x8
+        .set EPOLLHUP, 0x10
+        .set EPOLLEXCLUSIVE, 0x10000000
+        .set PROT_READ, 1
+        .set PROT_WRITE, 2
+        .set MAP_PRIVATE, 2
+        .set MAP_ANONYMOUS, 0x20
+
         .set AF_INET, 2
         .set AF_INET6, 10
         .set SOCK_STREAM, 1
+        .set SOCK_NONBLOCK, 04000
+        .set SOCK_CLOEXEC, 02000000
         .set SOL_SOCKET, 1
         .set SO_REUSEADDR, 2
         .set SO_RCVTIMEO, 20
