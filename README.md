@@ -541,7 +541,7 @@ The schema is the struct:
 
 Every model gets `id`, `created_at` and `updated_at` for free. Field types are `INT`, `STRING` (with a size in bytes) and `TIMESTAMP`. The macros define `User_SIZE`, an offset per field (`User_name`, `User_email`) and the descriptor `User_model`. Include the model file wherever you use it: its tables are emitted in a COMDAT group, so the linker keeps exactly one copy. `./armtisan make:model Post` writes the skeleton.
 
-Each table is one file of fixed-width records in `storage/database/`. Record *n* lives at byte `n × User_SIZE`, so `find()` is a single `pread`, `all()` is a single `read`, and writes take an `flock`.
+Each table is one file of fixed-width records in `storage/database/`. Record *n* lives at byte `n × User_SIZE`, so `find()` is a single `pread` on a file each worker keeps open, `all()` is a single `read`, and writes take an `flock`. A kept file that `migrate:fresh` has since deleted is noticed (it has no links left) and opened again.
 
 #### Retrieving Models
 

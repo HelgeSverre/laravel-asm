@@ -1,17 +1,23 @@
 // framework/src/Database/Model.s
 //
 // Eloquent. One file per table, fixed-width records, record n at (n - 1) * size.
-// find() is one pread. all() is one read. Writes take an flock. Deletes clear a flag byte:
-// every delete is a soft delete, and the bytes stay where they were.
+// find() is one pread on a file the worker keeps open. all() is one read. Writes take an flock.
+// Deletes clear a flag byte: every delete is a soft delete, and the bytes stay where they were.
 
         .include "framework/include/laravel.inc"
 
         .set COUNT_BUF, 0x10000
+        .set READERS, 64                // models with a kept read fd; any beyond open per find
+        .set ST_nlink, 20               // struct stat on arm64, a u32
+        .if MD_SIZE != 64
+        .error "model_reader indexes descriptors with lsr #6"
+        .endif
 
         .bss
         .balign 16
 statbuf:        .skip 128
 count_buf:      .skip COUNT_BUF
+readers:        .skip 8 * READERS       // fd + 1 per model, by its index in the models section
 
         .text
 
@@ -32,10 +38,56 @@ fn model_open
 1:      restore x19, x20
         ret_fn
 
+// model_reader(x0 desc) -> x0 = fd to read the table, x1 = 1 if the caller must close it.
+// find() runs on most requests, so each worker keeps one read-only fd per table instead of an
+// openat and a close every time. migrate:fresh unlinks the file: a kept fd whose file has no
+// links left is closed and the table opened again, so a dropped table is never served.
+fn model_reader
+        save    x19, x20
+        mov     x19, x0
+        la      x9, __start_models
+        sub     x9, x19, x9
+        lsr     x9, x9, #6              // MD_SIZE
+        cmp     x9, #READERS
+        b.hs    8f
+        la      x20, readers
+        add     x20, x20, x9, lsl #3
+        ldr     x0, [x20]
+        cbz     x0, 2f
+        sub     x0, x0, #1
+        la      x1, statbuf
+        syscall SYS_fstat
+        tbnz    x0, #63, 1f
+        la      x9, statbuf
+        ldr     w9, [x9, #ST_nlink]
+        cbz     w9, 1f
+        ldr     x0, [x20]
+        sub     x0, x0, #1
+        mov     x1, #0
+        b       9f
+1:      ldr     x0, [x20]
+        sub     x0, x0, #1
+        syscall SYS_close
+        str     xzr, [x20]
+2:      mov     x0, x19
+        mov     x1, #(O_RDONLY | O_CLOEXEC)
+        bl      model_open              // a missing table aborts here, with nothing kept
+        add     x9, x0, #1
+        str     x9, [x20]
+        mov     x1, #0
+        b       9f
+8:      mov     x0, x19
+        mov     x1, #O_RDONLY
+        bl      model_open
+        mov     x1, #1
+9:      restore x19, x20
+        ret_fn
+
 // model_find(x0 desc, x1 id) -> x0 = record (in the arena), or 0. User::find($id)
 fn model_find
         save    x19, x20
         save    x21, x22
+        save    x23, x24
         mov     x19, x0
         mov     x20, x1
         cbz     x20, 8f
@@ -45,20 +97,20 @@ fn model_find
         bl      arena_alloc
         mov     x22, x0
         mov     x0, x19
-        mov     x1, #O_RDONLY
-        bl      model_open
+        bl      model_reader
         mov     x21, x0
+        mov     x23, x1
         mov     x1, x22
         ldr     x2, [x19, #MD_size]
         sub     x3, x20, #1
         mul     x3, x3, x2
         syscall SYS_pread64
-        mov     x9, x21
-        mov     x21, x0                 // bytes read
-        mov     x0, x9
+        mov     x24, x0                 // bytes read
+        cbz     x23, 1f
+        mov     x0, x21
         syscall SYS_close
-        ldr     x9, [x19, #MD_size]
-        cmp     x21, x9
+1:      ldr     x9, [x19, #MD_size]
+        cmp     x24, x9
         b.ne    8f
         ldr     x9, [x22, #REC_flags]
         cmp     x9, #1
@@ -69,7 +121,8 @@ fn model_find
         mov     x0, x22
         b       9f
 8:      mov     x0, #0
-9:      restore x21, x22
+9:      restore x23, x24
+        restore x21, x22
         restore x19, x20
         ret_fn
 
