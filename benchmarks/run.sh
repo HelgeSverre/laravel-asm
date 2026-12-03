@@ -99,7 +99,7 @@ record_meta() {
         echo "oha_image=$OHA_IMAGE"
         echo "oha=$(docker run --rm "$OHA_IMAGE" --version 2>/dev/null | head -1)"
         echo "git_commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
-        echo "git_dirty_files=$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
+        echo "git_dirty_files=$(git status --porcelain --untracked-files=no -- . ':!benchmarks/RESULTS.md' 2>/dev/null | wc -l | tr -d ' ')"
         if [ "$(uname -s)" = Darwin ]; then
             echo "host_cpu=$(sysctl -n machdep.cpu.brand_string)"
             echo "host_cores=$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || echo ?) performance + $(sysctl -n hw.perflevel1.physicalcpu 2>/dev/null || echo ?) efficiency"

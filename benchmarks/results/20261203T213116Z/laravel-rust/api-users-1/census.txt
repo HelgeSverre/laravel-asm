@@ -1,0 +1,6 @@
+processes=1
+threads=13
+     10 sqlx-sqlite-wor
+      1 tracing-appende
+      1 tokio-rt-worker
+      1 bench
