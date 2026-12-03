@@ -11,6 +11,7 @@ version() { sed -n "s/^$2=//p" "$out/$1/versions.txt" 2> /dev/null | head -1; }
 label() {
     case $1 in
         laravel-asm) echo "laravel-asm" ;;
+        laravel-asm-sqlite) echo "laravel-asm (SQLite)" ;;
         laravel-rust) echo "Laravel Rust" ;;
         laravel-go) echo "Laravel Go" ;;
         laravel-php) echo "Laravel PHP (Octane + FrankenPHP)" ;;
@@ -216,7 +217,7 @@ cat << EOF
 
 ## Method
 
-**Machine.** $(meta host_cpu)$([ -n "$(meta host_instance)" ] && echo ", an EC2 $(meta host_instance)") ($(meta host_cores) cores), $(meta host_memory_gib) GiB, $(meta host_os). Docker $(meta docker_server) on $(meta docker_os)$([ -n "$(meta orbstack)" ] && echo " $(meta orbstack)"): a Linux $(meta docker_arch) VM (kernel $(meta docker_kernel)) with $(meta docker_ncpu) vCPUs and $(meta docker_memory_gib) GiB, cgroup $(meta docker_cgroup). Every image is linux/arm64 and runs natively, without emulation.
+**Machine.** $(meta host_cpu)$([ -n "$(meta host_instance)" ] && echo ", an EC2 $(meta host_instance)") ($(meta host_cores) cores), $(meta host_memory_gib) GiB, $(meta host_os). Docker $(meta docker_server) on $(meta docker_os)$([ -n "$(meta orbstack)" ] && echo " $(meta orbstack)")$(if [ -n "$(meta host_instance)" ]; then echo ", directly on the instance's kernel"; else echo ": a Linux $(meta docker_arch) VM (kernel $(meta docker_kernel))"; fi) with $(meta docker_ncpu) vCPUs and $(meta docker_memory_gib) GiB, cgroup $(meta docker_cgroup). Every image is linux/arm64 and runs natively, without emulation.
 
 **Isolation.** One server at a time, each in its own container on the user-defined bridge network \`laravel-bench\`, with \`--cpus $(meta server_cpus) --cpuset-cpus $(meta server_cpuset) --memory $(meta server_memory) --memory-swap $(meta server_memory)\`. The load generator runs in a separate container with \`--cpuset-cpus $(meta loadgen_cpuset)\`, and the cgroup sampler on CPU $(meta sampler_cpuset). Each server starts from a fresh container whose entrypoint runs \`migrate:fresh --seed\` before serving.
 
@@ -245,7 +246,11 @@ EOF
 for fw in $frameworks; do
     case $fw in
         laravel-asm) cat << EOF
-- **laravel-asm**: \`FROM scratch\` with \`build/armtisan\` (from \`./armtisan build\`), an empty \`storage/\` tree and a static AArch64 entrypoint (\`benchmarks/images/laravel-asm/entrypoint.s\`) that runs \`armtisan migrate:fresh --seed\`, then \`armtisan serve\` with $(meta asm_workers) forked workers. Each worker serves one keep-alive connection at a time, so the harness sets \`WORKERS\` to at least the connection count.
+- **laravel-asm**: \`FROM scratch\` with \`build/armtisan\` (from \`./armtisan build\`), an empty \`storage/\` tree and a static AArch64 entrypoint (\`benchmarks/images/laravel-asm/entrypoint.s\`) that runs \`armtisan migrate:fresh --seed\`, then \`armtisan serve\`. Its workers ($(meta asm_workers)) are forked processes, each an \`epoll\` event loop over many keep-alive connections.
+EOF
+            ;;
+        laravel-asm-sqlite) cat << EOF
+- **laravel-asm (SQLite)**: the laravel-asm image with \`DB_CONNECTION=sqlite\`. \`migrate:fresh --seed\` writes \`storage/database/database.sqlite\`, and every Eloquent call goes through laravel-asm's SQLite driver: the SQLite 3 file format implemented in assembly, with SQLite's \`fcntl\` locks and no SQL. \`find()\` is a b-tree lookup by rowid under a \`SHARED\` lock.
 EOF
             ;;
         laravel-rust) cat << EOF
@@ -267,13 +272,17 @@ cat << EOF
 
 ## Caveats
 
-- **Flat file against SQLite.** laravel-asm's users route reads a fixed-width record from a flat file under \`storage/database/\`. The Laravel frameworks query SQLite through their ORMs. These aren't the same work.
+- **Flat file against SQLite.** The laravel-asm row reads a fixed-width record from a flat file under \`storage/database/\`. The Laravel frameworks query SQLite through their ORMs and the SQLite library. These aren't the same work.$(case " $frameworks " in *" laravel-asm-sqlite "*) echo " The laravel-asm (SQLite) row reads the same kind of file the Laravel frameworks do, a SQLite 3 database, but through its own driver: no SQL is parsed or planned." ;; esac)
 - **\`/up\` isn't the same page everywhere.** laravel-asm answers with a static page from a route outside the middleware groups. Laravel Rust's and Laravel Go's health routes run before any middleware. Laravel PHP's goes through the router and global middleware, dispatches \`DiagnosingHealth\` and renders a Blade view. Body sizes are in the verification output above.
-- **Docker on a Mac isn't Graviton.** The servers run in a Linux VM on Apple silicon. VM vCPUs are host threads that macOS schedules across performance and efficiency cores, and \`--cpuset-cpus\` pins only inside the VM. Laravel measured on a 1-vCPU AWS Graviton instance. Absolute numbers will differ there.
+$(if [ -n "$(meta host_instance)" ]; then
+    echo "- **One vCPU of a larger instance.** Laravel measured on a 1-vCPU AWS Graviton instance with the load generator on another machine. Here each server gets one pinned vCPU of a $(meta host_instance), and the load generator runs on other vCPUs of the same instance, so the network path is the loopback bridge rather than a VPC."
+else
+    echo '- **Docker on a Mac isn'"'"'t Graviton.** The servers run in a Linux VM on Apple silicon. VM vCPUs are host threads that macOS schedules across performance and efficiency cores, and `--cpuset-cpus` pins only inside the VM. Laravel measured on a 1-vCPU AWS Graviton instance. Absolute numbers will differ there.'
+fi)
 - **Not Laravel's methodology.** Laravel's benchmark (laravel.com/blog/laravel-rust-benchmark) drove an open-model k6 ramp from 1 to 2,000 requests per second over 20 minutes against a paginated chirps API on MySQL across the network, and took the busiest 10-second window with zero failures. This harness is closed-loop, local and SQLite-backed. Its numbers can't be compared with Laravel's 1,774 against 97 req/s.
 - **One machine.** The load generator shares the host with the server under test, on separate vCPUs. Check the Server CPU column before reading too much into a throughput number.
 - **Short runs.** $runs runs of $(meta duration) s each, reported as medians, without confidence intervals. The per-run table shows the spread.
-- **Different concurrency models, one CPU each.** laravel-asm forks $(meta asm_workers) workers that each serve one connection, Laravel Rust sizes its Tokio pool and Laravel Go its \`GOMAXPROCS\` from the CPUs they can see, and Laravel PHP runs $(meta octane_workers) Octane workers. Threads by name after the last measured endpoint:
+- **Different concurrency models, one CPU each.** laravel-asm forks \`epoll\` workers ($(meta asm_workers)), Laravel Rust sizes its Tokio pool and Laravel Go its \`GOMAXPROCS\` from the CPUs they can see, and Laravel PHP runs $(meta octane_workers) Octane workers. Threads by name after the last measured endpoint:
 EOF
 for fw in $frameworks; do
     names=$(thread_names "$fw")

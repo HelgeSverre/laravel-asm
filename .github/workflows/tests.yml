@@ -1,0 +1,44 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.driver }}
+    # Native AArch64. The binary runs on the runner's kernel inside the dev container, with no
+    # emulation, and with pointer authentication enforced if the CPU has it.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        driver: [files, sqlite]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: CPU
+        run: |
+          lscpu | grep -E 'Model name|Vendor'
+          grep -m1 Features /proc/cpuinfo
+
+      - name: Build
+        run: ./armtisan build
+
+      - name: Lint
+        run: ./armtisan lint
+
+      - name: Test
+        run: ./armtisan test
+        env:
+          DB_CONNECTION: ${{ matrix.driver == 'sqlite' && 'sqlite' || '' }}

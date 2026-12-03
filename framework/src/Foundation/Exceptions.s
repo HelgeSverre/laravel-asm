@@ -112,6 +112,7 @@ fn exception_handler
         cbnz    x9, .Ldouble_fault
         mov     x9, #1
         str     x9, [x22]
+        bl      sqlite_abort_cleanup    // no lock or half-written journal outlives the request
 
         ldr     x23, [x21, #UC_PC]
         la      x9, exc_pc
@@ -207,7 +208,12 @@ fn exception_handler
         mov     x0, #0
         syscall SYS_exit_group
 6:      out     "\n   ERROR  "
-        bl      render_summary_text
+        la      x9, abort_message       // the message first, as artisan prints an exception's
+        ldp     x0, x1, [x9]
+        cbz     x0, 61f
+        bl      out_bytes
+        out     "\n\n   "
+61:     bl      render_summary_text
         out     "\n\n"
         mov     x0, #2
         bl      out_flush

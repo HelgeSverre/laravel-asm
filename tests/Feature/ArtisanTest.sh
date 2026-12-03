@@ -25,3 +25,14 @@ test_unknown_commands_are_reported() {
     out=$(artisan nope 2>&1)
     assert_contains "$out" 'Command "nope" is not defined.'
 }
+
+test_a_command_that_aborts_prints_the_error_and_exits_1() {
+    local dir out code
+    dir=$(mktemp -d)                                    # no storage/: seeding cannot open the table
+    out=$(cd "$dir" && env -u DB_CONNECTION "$BIN" db:seed 2>&1)
+    code=$?
+    rm -rf "$dir"
+    assert_equals 1 "$code"
+    assert_contains "$out" 'ERROR  Base table or view not found. Did you run `armtisan migrate`?'
+    assert_contains "$out" 'udf #500 at model_open'
+}

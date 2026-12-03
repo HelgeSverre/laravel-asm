@@ -91,8 +91,9 @@ test_one_worker_serves_other_connections_while_one_sits_idle() {
 }
 
 test_a_client_that_stops_reading_neither_stalls_the_worker_nor_loses_bytes() {
-    local db=storage/database/users.db size cfg=$WORK/bulk.curl out=$WORK/slow.out i
-    size=$(stat -c %s "$db")
+    local db cfg=$WORK/bulk.curl out=$WORK/slow.out i
+    db=$(db_file)
+    cp "$db" "$WORK/before-slow"
     for i in $(seq 400); do
         [ "$i" = 1 ] || echo next
         printf 'url = "%s/api/users"\ndata = "name=%s&email=%s@x.io"\noutput = /dev/null\n' "$BASE" \
@@ -110,7 +111,7 @@ test_a_client_that_stops_reading_neither_stalls_the_worker_nor_loses_bytes() {
     timeout 5 cat <&7 > "$out"                          # now read all of it
     exec 7<&-
     stop_also
-    truncate -s "$size" "$db"
+    cp "$WORK/before-slow" "$db"                        # and the 400 users are gone again
     assert_equals 200 "$code"
     [ $(( (end - start) / 1000000 )) -lt 500 ] || fail "the worker waited on the slow reader"
     length=$(tr -d '\r' < "$out" | sed -n 's/^Content-Length: //p' | head -1)

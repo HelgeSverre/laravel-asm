@@ -50,6 +50,7 @@ fn main
         save    x19, x20
         save    x21, x22
         bl      dotenv_load
+        bl      exceptions_install      // an abort in a command prints ERROR, not "Illegal instruction"
         la      x9, argc
         ldr     x9, [x9]
         cmp     x9, #2

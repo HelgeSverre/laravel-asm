@@ -13,10 +13,12 @@
         .set SYS_epoll_create1, 20
         .set SYS_epoll_ctl, 21
         .set SYS_epoll_pwait, 22
+        .set SYS_fcntl, 25
         .set SYS_flock, 32
         .set SYS_mkdirat, 34
         .set SYS_unlinkat, 35
         .set SYS_ftruncate, 46
+        .set SYS_faccessat, 48
         .set SYS_openat, 56
         .set SYS_close, 57
         .set SYS_getdents64, 61
@@ -27,8 +29,10 @@
         .set SYS_pwrite64, 68
         .set SYS_newfstatat, 79
         .set SYS_fstat, 80
+        .set SYS_fsync, 82
         .set SYS_exit, 93
         .set SYS_exit_group, 94
+        .set SYS_nanosleep, 101
         .set SYS_clock_gettime, 113
         .set SYS_sched_getaffinity, 123
         .set SYS_kill, 129
@@ -59,6 +63,7 @@
         .set LOCK_SH, 1
         .set LOCK_EX, 2
         .set LOCK_UN, 8
+        .set ENOENT, 2
         .set EINTR, 4
         .set EAGAIN, 11
 

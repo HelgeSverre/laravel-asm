@@ -1,0 +1,11 @@
+GET http://laravel-rust:8000/api/users/1
+HTTP/1.1 200 OK
+content-type: application/json
+content-length: 190
+vary: access-control-request-method, access-control-request-headers
+access-control-allow-origin: *
+x-frame-options: SAMEORIGIN
+x-content-type-options: nosniff
+x-request-id: 0b3697134dbb99748c659c70c494ca7c
+date: Thu, 03 Dec 2026 21:34:02 GMT
+

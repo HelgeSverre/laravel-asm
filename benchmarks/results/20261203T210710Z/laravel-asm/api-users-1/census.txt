@@ -1,0 +1,3 @@
+processes=65
+threads=65
+     65 armtisan
