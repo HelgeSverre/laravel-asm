@@ -159,6 +159,32 @@ test_sqlite_rows_from_the_app_reach_sqlite3() {
     sq_ok
 }
 
+test_sqlite_a_write_by_sqlite3_between_two_requests_to_one_worker_is_seen() {
+    sq_fresh stale
+    SQ_WORKERS=1 sq_serve
+    api GET /api/users/1
+    assert_see '"name":"Test User"'
+    api GET /api/users/11
+    assert_status 404
+    sq "UPDATE users SET name = 'Renamed' WHERE id = 1;
+        INSERT INTO users (id, name, email) VALUES (11, 'From the CLI', 'cli@example.com');"
+    api GET /api/users/1                                # the cached leaf is stale: the header says so
+    assert_see '"name":"Renamed"'
+    api GET /api/users/11
+    assert_status 200
+    assert_see '"name":"From the CLI"'
+    sq "DELETE FROM users WHERE id = 11;"
+    api GET /api/users/11
+    assert_status 404
+    api GET /
+    assert_see '<dd class="mono">10</dd>'
+    api POST /api/users -d 'name=After the CLI&email=after@example.com'
+    assert_see '"id":11'
+    sq_stop
+    assert_equals 'Renamed|After the CLI' "$(sq 'SELECT name FROM users WHERE id IN (1, 11) ORDER BY id;' | tr '\n' '|' | sed 's/|$//')"
+    sq_ok
+}
+
 test_sqlite_a_worker_follows_the_database_file_when_it_is_deleted_or_replaced() {
     sq_fresh replacement
     sq "UPDATE users SET name = 'Replacement' WHERE id = 1;"
