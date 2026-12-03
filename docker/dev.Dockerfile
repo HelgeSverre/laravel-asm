@@ -2,3 +2,5 @@
 FROM alpine:3.20
 RUN apk add --no-cache binutils make curl bash coreutils
 WORKDIR /app
+# htpasswd, from apache2-utils: the bcrypt tests check our hashes against it, and its against ours.
+RUN apk add --no-cache apache2-utils

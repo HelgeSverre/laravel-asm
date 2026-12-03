@@ -9,6 +9,7 @@ cd "$(dirname "$0")"
 
 IMAGE=laravel-asm-dev
 PORT=${APP_PORT:-8000}
+IMAGE=$IMAGE:$(cksum < docker/dev.Dockerfile | cut -d' ' -f1)   # a new tag whenever the toolchain changes
 
 ensure_image() {
     docker image inspect "$IMAGE" >/dev/null 2>&1 ||
