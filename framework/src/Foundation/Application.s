@@ -14,7 +14,10 @@
 argc:           .skip 8
         .global argv
 argv:           .skip 8
+        .global envp
 envp:           .skip 8
+        .global auxv
+auxv:           .skip 8                 // the ELF auxiliary vector: AT_HWCAP and friends
 dotenv_buf:     .skip ENV_CAP
 dotenv_count:   .skip 8
 dotenv:         .skip ENV_MAX * 32
@@ -34,6 +37,10 @@ _start:
         la      x9, argv
         str     x1, [x9]
         la      x9, envp
+        str     x2, [x9]
+1:      ldr     x10, [x2], #8           // auxv follows the environment's NULL
+        cbnz    x10, 1b
+        la      x9, auxv
         str     x2, [x9]
         bl      main
         syscall SYS_exit_group
