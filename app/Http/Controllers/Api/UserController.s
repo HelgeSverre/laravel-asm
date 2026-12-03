@@ -34,44 +34,15 @@ controller Api_UserController_show
         bl      response_json
         ret_fn
 
-// POST /api/users: $request->validate([...]); return User::create(...) with 201
+// POST /api/users: return User::create($request->validated()) with 201
 controller Api_UserController_store
         save    x19, x20
-        save    x21, x22
-        save    x23, x24
-        lit     x0, x1, "name"
-        bl      validate_required
-        mov     x21, x0
-        mov     x22, x1
-        mov     x0, x22
-        mov     x1, #User_name_SIZE
-        lit     x2, x3, "name"
-        bl      validate_max
-        lit     x0, x1, "email"
-        bl      validate_required
-        mov     x23, x0
-        mov     x24, x1
-        lit     x2, x3, "email"
-        bl      validate_email
-        mov     x0, x24
-        mov     x1, #User_email_SIZE
-        lit     x2, x3, "email"
-        bl      validate_max
-        new     User
-        mov     x3, x21
-        mov     x4, x22
-        assign  User, name
-        mov     x3, x23
-        mov     x4, x24
-        assign  User, email
-        create  User
+        bl      StoreUserRequest_create
         status  201
         bl      response_json
         la      x0, User_model
         mov     x1, x19
         bl      model_json
-        restore x23, x24
-        restore x21, x22
         restore x19, x20
         ret_fn
 

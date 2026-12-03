@@ -36,6 +36,7 @@ fn kernel_handle
         bl      response_reset
         bl      arena_reset
         bl      view_reset
+        bl      session_reset
         bl      method_override
 
         bl      router_match

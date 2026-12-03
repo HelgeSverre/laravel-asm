@@ -18,6 +18,8 @@ out_len:        .skip 8
 arena:          .skip ARENA_CAP
 arena_used:     .skip 8
 scratch:        .skip 64
+        .global json_hex_tags
+json_hex_tags:  .skip 8                 // @json: JSON_HEX_TAG | APOS | AMP | QUOT
 
         .text
 
@@ -33,6 +35,36 @@ leaf memcpy
 2:      cbz     x2, 3f
         ldrb    w10, [x1], #1
         strb    w10, [x9], #1
+        sub     x2, x2, #1
+        b       2b
+3:      ret
+
+// u64_to_str(x0 n) -> x0, x1 = the decimal digits, in the arena
+fn u64_to_str
+        save    x19, x20
+        mov     x19, x0
+        mov     x0, #24
+        bl      arena_alloc
+        mov     x20, x0
+        mov     x1, x0
+        mov     x0, x19
+        bl      u64_to_dec
+        mov     x1, x0
+        mov     x0, x20
+        restore x19, x20
+        ret_fn
+
+// memset(x0 dst, w1 byte, x2 n) -> x0 dst. dup fills a q register with the byte.
+leaf memset
+        mov     x9, x0
+        dup     v16.16b, w1
+1:      cmp     x2, #16
+        b.lo    2f
+        str     q16, [x9], #16
+        sub     x2, x2, #16
+        b       1b
+2:      cbz     x2, 3f
+        strb    w1, [x9], #1
         sub     x2, x2, #1
         b       2b
 3:      ret
@@ -482,7 +514,20 @@ fn out_json_str
 1:      cmp     x19, x20
         b.hs    9f
         ldrb    w21, [x19], #1
+        la      x9, json_hex_tags
+        ldr     x9, [x9]
+        cbz     x9, 6f
+        cmp     w21, #'<'
+        b.eq    4f
+        cmp     w21, #'>'
+        b.eq    4f
+        cmp     w21, #'&'
+        b.eq    4f
+        cmp     w21, #0x27
+        b.eq    4f
         cmp     w21, #'"'
+        b.eq    4f
+6:      cmp     w21, #'"'
         b.eq    2f
         cmp     w21, #'\\'
         b.eq    2f

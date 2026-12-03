@@ -6,5 +6,5 @@
 
         global_middleware PoweredBy
 
-        middleware_group web, ""
+        middleware_group web, "", StartSession, VerifyCsrfToken
         middleware_group api, "/api"

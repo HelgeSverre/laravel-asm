@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{ csrf_token() }}">
+<title>@yield('title', 'Laravel') - {{ config('app.name') }}</title>
+<style>
+*,*::before,*::after{box-sizing:border-box}
+:root{--bg:#fdfdfc;--fg:#1b1b18;--muted:#706f6c;--line:#e3e3e0;--card:#fff;--red:#f53003;--ok:#f0fdf4;--okline:#bbf7d0;--bad:#fef2f2;--badline:#fecaca;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#0a0a0a;--fg:#ededec;--muted:#a1a09a;--line:#2e2e2b;--card:#161615;--red:#ff4433;--ok:#0d1f14;--okline:#1e4d2b;--bad:#2a1212;--badline:#5c1f1f}}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+a{color:inherit;text-underline-offset:3px}
+header,main,footer{max-width:960px;margin:0 auto;padding:0 24px}
+header{display:flex;align-items:center;justify-content:space-between;height:64px}
+.brand{font-weight:600;text-decoration:none;display:flex;gap:10px;align-items:center}
+.mark{font:600 12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;color:#fff;background:var(--red);border-radius:4px;padding:5px 6px}
+nav{display:flex;gap:4px}
+nav a{text-decoration:none;padding:6px 12px;border:1px solid transparent;border-radius:4px}
+nav a:hover{border-color:var(--line)}
+main{padding-top:24px;padding-bottom:48px}
+h1{font-size:26px;font-weight:600;letter-spacing:-.01em;margin:0 0 20px}
+.status,.error{padding:10px 14px;border-radius:6px;margin:0 0 20px;border:1px solid}
+.status{background:var(--ok);border-color:var(--okline)}
+.error{background:var(--bad);border-color:var(--badline)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:24px}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+th,td{text-align:left;padding:10px 14px;border-bottom:1px solid var(--line);vertical-align:middle}
+th{font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+tr:last-child td{border-bottom:0}
+td.num,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
+.muted{color:var(--muted)}
+.row{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:20px}
+.row h1{margin:0}
+.button,button{font:inherit;cursor:pointer;display:inline-block;text-decoration:none;padding:7px 14px;border-radius:4px;border:1px solid var(--fg);background:var(--fg);color:var(--bg)}
+button.link{border:0;background:none;color:var(--muted);padding:0;text-decoration:underline;text-underline-offset:3px}
+button.danger{background:none;color:var(--red);border-color:var(--red)}
+form.inline{margin:0}
+label{display:block;font-weight:500;margin:0 0 6px}
+input[type=text],input[type=email]{font:inherit;width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:var(--fg)}
+.field{margin:0 0 18px}
+.field p{color:var(--red);margin:6px 0 0;font-size:13px}
+dl.record{display:grid;grid-template-columns:140px 1fr;gap:10px 16px;margin:0 0 24px}
+dl.record dt{color:var(--muted)}
+dl.record dd{margin:0}
+pre{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px;overflow:auto;font-size:13px}
+footer{color:var(--muted);font-size:13px;padding-bottom:32px}
+</style>
+</head>
+<body>
+<header>
+<a class="brand" href="{{ route('welcome') }}"><span class="mark">ASM</span>{{ config('app.name') }}</a>
+<nav>
+<a href="{{ route('users.index') }}">Users</a>
+<a href="{{ route('users.create') }}">New user</a>
+<a href="/api/users">API</a>
+</nav>
+</header>
+<main>
+@if (session('status'))
+<p class="status" role="status">{{ session('status') }}</p>
+@endif
+@yield('content')
+</main>
+<footer>Rendered in {{ elapsed() }} by one AArch64 core. No libc was harmed.</footer>
+</body>
+</html>

@@ -1,0 +1,421 @@
+// framework/src/Session/Session.s
+//
+// The file session driver. One fixed-size file per visitor in storage/framework/sessions/,
+// named after the 128-bit id in the laravel_asm_session cookie:
+//
+//   0     _token       40 hex characters from getrandom(2)
+//   64    flash slots  4 x 512: key length, value length, key[32], value[464]
+//
+// Flash data written during a request is available to the next one only: on load, the stored
+// slots move to session_prev (what session('status') reads) and the file is written back empty.
+
+        .include "framework/include/laravel.inc"
+
+        .set TOKEN_LEN, 40
+        .set SESS_SLOTS, 64
+        .set SLOT_klen, 0
+        .set SLOT_vlen, 8
+        .set SLOT_key, 16
+        .set SLOT_KEY_MAX, 32
+        .set SLOT_val, 48
+        .set SLOT_VAL_MAX, 464
+        .set SLOT_SIZE, 512
+        .set NSLOTS, 4
+        .set SESS_SIZE, SESS_SLOTS + NSLOTS * SLOT_SIZE
+
+        .set ID_LEN, 32
+        .set DIR_LEN, 27                // "storage/framework/sessions/"
+
+        .bss
+        .balign 16
+session_active: .skip 8
+session_path:   .skip 64                // storage/framework/sessions/<id>\0
+session_data:   .skip SESS_SIZE
+session_prev:   .skip NSLOTS * SLOT_SIZE
+random_buf:     .skip 32
+cookie_buf:     .skip 128
+
+        .text
+
+leaf session_reset
+        la      x9, session_active
+        str     xzr, [x9]
+        ret
+
+// session_token() -> x0, x1 = csrf_token(). Empty outside the web middleware group.
+leaf session_token
+        la      x0, session_data
+        la      x9, session_active
+        ldr     x9, [x9]
+        cmp     x9, #0
+        mov     x1, #TOKEN_LEN
+        csel    x1, x1, xzr, ne
+        ret
+
+// random_hex(x0 dst, x1 bytes): 2 * bytes hex characters from the kernel's CSPRNG
+fn random_hex
+        save    x19, x20
+        mov     x19, x0
+        mov     x20, x1
+        la      x0, random_buf
+        mov     x1, x20
+        mov     x2, #0
+        syscall SYS_getrandom
+        cmp     x0, x20
+        b.eq    1f
+        abort   500
+1:      mov     x0, x19
+        la      x1, random_buf
+        mov     x2, x20
+        bl      hex_encode
+        restore x19, x20
+        ret_fn
+
+// is_session_id(x0 p, x1 len) -> x0 = 1 for exactly 32 lowercase hex digits. This check is
+// what keeps the cookie from naming any other file.
+leaf is_session_id
+        cmp     x1, #ID_LEN
+        b.ne    8f
+1:      cbz     x1, 9f
+        ldrb    w9, [x0], #1
+        sub     w10, w9, #'0'
+        cmp     w10, #9
+        b.ls    2f
+        sub     w10, w9, #'a'
+        cmp     w10, #5
+        b.hi    8f
+2:      sub     x1, x1, #1
+        b       1b
+8:      mov     x0, #0
+        ret
+9:      mov     x0, #1
+        ret
+
+// set_path(x0 id): session_path = storage/framework/sessions/<id>
+fn set_path
+        mov     x1, x0
+        la      x0, session_path
+        add     x0, x0, #DIR_LEN
+        mov     x2, #ID_LEN
+        bl      memcpy
+        la      x0, session_path
+        la      x1, sessions_dir
+        mov     x2, #DIR_LEN
+        bl      memcpy
+        la      x0, session_path
+        strb    wzr, [x0, #DIR_LEN + ID_LEN]
+        ret_fn
+
+// session_save(): write the whole session file
+fn session_save
+        save    x19, x20
+        mov     x0, #AT_FDCWD
+        la      x1, session_path
+        mov     x2, #(O_WRONLY | O_CREAT | O_TRUNC)
+        orr     x2, x2, #O_CLOEXEC
+        mov     x3, #0600
+        syscall SYS_openat
+        tbnz    x0, #63, 9f
+        mov     x19, x0
+        la      x1, session_data
+        ldr     x2, =SESS_SIZE
+        syscall SYS_write
+        mov     x0, x19
+        syscall SYS_close
+9:      restore x19, x20
+        ret_fn
+
+// session_load() -> x0 = 1 if session_path held a whole session
+fn session_load
+        save    x19, x20
+        mov     x0, #AT_FDCWD
+        la      x1, session_path
+        mov     x2, #O_RDONLY
+        orr     x2, x2, #O_CLOEXEC
+        mov     x3, #0
+        syscall SYS_openat
+        tbnz    x0, #63, 8f
+        mov     x19, x0
+        la      x1, session_data
+        ldr     x2, =SESS_SIZE
+        mov     x3, #0
+        syscall SYS_pread64
+        mov     x20, x0
+        mov     x0, x19
+        syscall SYS_close
+        ldr     x9, =SESS_SIZE
+        cmp     x20, x9
+        b.ne    8f
+        mov     x0, #1
+        b       9f
+8:      mov     x0, #0
+9:      restore x19, x20
+        ret_fn
+
+// session_start(): StartSession's work. Loads or creates the session and sets the cookie.
+fn session_start
+        save    x19, x20
+        save    x21, x22
+        lit     x0, x1, "laravel_asm_session"
+        bl      request_cookie
+        cbz     x0, 1f
+        mov     x19, x0
+        bl      is_session_id
+        cbz     x0, 1f
+        mov     x0, x19
+        bl      set_path
+        bl      session_load
+        cbnz    x0, 2f
+
+1:      la      x0, cookie_buf          // a new session: fresh id, fresh token, no flash
+        mov     x1, #ID_LEN / 2
+        bl      random_hex
+        la      x0, cookie_buf
+        bl      set_path
+        la      x0, session_data
+        mov     x1, #0
+        ldr     x2, =SESS_SIZE
+        bl      memset
+        la      x0, session_data
+        mov     x1, #TOKEN_LEN / 2
+        bl      random_hex
+        la      x0, session_prev
+        mov     x1, #0
+        mov     x2, #NSLOTS * SLOT_SIZE
+        bl      memset
+        bl      session_save
+        b       4f
+
+2:      la      x0, session_prev        // age the flash data
+        la      x1, session_data
+        add     x1, x1, #SESS_SLOTS
+        mov     x2, #NSLOTS * SLOT_SIZE
+        bl      memcpy
+        mov     x19, #0                 // any flash to clear?
+        la      x9, session_prev
+        mov     x10, #NSLOTS
+3:      ldr     x11, [x9, #SLOT_klen]
+        orr     x19, x19, x11
+        add     x9, x9, #SLOT_SIZE
+        subs    x10, x10, #1
+        b.ne    3b
+        cbz     x19, 4f
+        la      x0, session_data
+        add     x0, x0, #SESS_SLOTS
+        mov     x1, #0
+        mov     x2, #NSLOTS * SLOT_SIZE
+        bl      memset
+        bl      session_save
+
+4:      la      x9, session_active
+        mov     x10, #1
+        str     x10, [x9]
+        la      x19, cookie_buf         // laravel_asm_session=<id>; Max-Age=7200; ...
+        mov     x0, x19
+        lit     x1, x2, "laravel_asm_session="
+        mov     x20, x2
+        bl      memcpy
+        add     x0, x19, x20
+        la      x1, session_path
+        add     x1, x1, #DIR_LEN
+        mov     x2, #ID_LEN
+        bl      memcpy
+        add     x20, x20, #ID_LEN
+        add     x0, x19, x20
+        lit     x1, x2, "; Max-Age=7200; path=/; httponly; samesite=lax"
+        add     x20, x20, x2
+        bl      memcpy
+        lit     x0, x1, "Set-Cookie"
+        mov     x2, x19
+        mov     x3, x20
+        bl      response_header
+        restore x21, x22
+        restore x19, x20
+        ret_fn
+
+// session_flash(x0 key, x1 klen, x2 value, x3 vlen): session()->flash('key', 'value')
+fn session_flash
+        save    x19, x20
+        save    x21, x22
+        save    x23, x24
+        la      x9, session_active
+        ldr     x9, [x9]
+        cbz     x9, 9f
+        mov     x19, x0
+        mov     x20, x1
+        mov     x21, x2
+        mov     x22, x3
+        cmp     x20, #SLOT_KEY_MAX
+        b.hi    9f
+        cmp     x22, #SLOT_VAL_MAX
+        mov     x9, #SLOT_VAL_MAX
+        csel    x22, x22, x9, ls
+        la      x23, session_data       // the slot with this key, else the first free one
+        add     x23, x23, #SESS_SLOTS
+        mov     x24, #NSLOTS
+1:      ldr     x1, [x23, #SLOT_klen]
+        cbz     x1, 3f
+        add     x0, x23, #SLOT_key
+        mov     x2, x19
+        mov     x3, x20
+        bl      memeq
+        cbnz    x0, 3f
+        add     x23, x23, #SLOT_SIZE
+        subs    x24, x24, #1
+        b.ne    1b
+        b       9f                      // full: the flash is dropped, like a full cache line
+3:      stp     x20, x22, [x23, #SLOT_klen]
+        add     x0, x23, #SLOT_key
+        mov     x1, x19
+        mov     x2, x20
+        bl      memcpy
+        add     x0, x23, #SLOT_val
+        mov     x1, x21
+        mov     x2, x22
+        bl      memcpy
+        bl      session_save
+9:      restore x23, x24
+        restore x21, x22
+        restore x19, x20
+        ret_fn
+
+// session_flash_get(x0 key, x1 klen) -> x0 value (0 if absent), x1 length: session('key')
+fn session_flash_get
+        save    x19, x20
+        save    x21, x22
+        mov     x19, x0
+        mov     x20, x1
+        la      x9, session_active
+        ldr     x9, [x9]
+        cbz     x9, 8f
+        la      x21, session_prev
+        mov     x22, #NSLOTS
+1:      ldr     x1, [x21, #SLOT_klen]
+        cbz     x1, 2f
+        add     x0, x21, #SLOT_key
+        mov     x2, x19
+        mov     x3, x20
+        bl      memeq
+        cbz     x0, 2f
+        add     x0, x21, #SLOT_val
+        ldr     x1, [x21, #SLOT_vlen]
+        b       9f
+2:      add     x21, x21, #SLOT_SIZE
+        subs    x22, x22, #1
+        b.ne    1b
+8:      mov     x0, #0
+        mov     x1, #0
+9:      restore x21, x22
+        restore x19, x20
+        ret_fn
+
+// session_old(x0 key, x1 klen) -> x0, x1 = old('key'), from the flashed form body
+fn session_old
+        save    x19, x20
+        save    x21, x22
+        mov     x19, x0
+        mov     x20, x1
+        lit     x0, x1, "_old"
+        bl      session_flash_get
+        cbz     x0, 9f
+        mov     x2, x19
+        mov     x3, x20
+        bl      form_find
+        cbz     x0, 9f
+        mov     x21, x0
+        mov     x22, x1
+        mov     x0, x22
+        bl      arena_alloc
+        mov     x19, x0
+        mov     x1, x21
+        mov     x2, x22
+        bl      url_decode
+        mov     x1, x0
+        mov     x0, x19
+9:      restore x21, x22
+        restore x19, x20
+        ret_fn
+
+// session_validation_redirect() -> x0 = 1 if handled. A failed validation on a web route
+// redirects back with the error and the old input, as ValidationException does.
+fn session_validation_redirect
+        save    x19, x20
+        la      x9, session_active
+        ldr     x9, [x9]
+        cbz     x9, 8f
+        la      x9, abort_message
+        ldp     x2, x3, [x9]
+        lit     x0, x1, "error"
+        bl      session_flash
+        la      x9, abort_field
+        ldp     x2, x3, [x9]
+        lit     x0, x1, "error_field"
+        bl      session_flash
+        bl      request_is_json
+        cbnz    x0, 1f
+        la      x9, request
+        ldr     x2, [x9, #REQ_body]
+        ldr     x3, [x9, #REQ_body_len]
+        lit     x0, x1, "_old"
+        bl      session_flash
+1:      lit     x0, x1, "Referer"       // back()
+        bl      request_header
+        cbnz    x0, 2f
+        lit     x0, x1, "/"
+2:      bl      response_redirect
+        mov     x0, #1
+        b       9f
+8:      mov     x0, #0
+9:      restore x19, x20
+        ret_fn
+
+// ---------------------------------------------------------------------------------------------
+// Middleware
+// ---------------------------------------------------------------------------------------------
+
+middleware StartSession
+        bl      session_start
+        next
+        ret_fn
+
+// VerifyCsrfToken: every state-changing request must echo the session's _token, as a form
+// field or an X-CSRF-TOKEN header. Compared in constant time; a mismatch is udf #419.
+middleware VerifyCsrfToken
+        save    x19, x20
+        lit     x0, x1, "GET"
+        bl      request_method_is
+        cbnz    x0, 8f
+        lit     x0, x1, "HEAD"
+        bl      request_method_is
+        cbnz    x0, 8f
+        lit     x0, x1, "OPTIONS"
+        bl      request_method_is
+        cbnz    x0, 8f
+        input   "_token"
+        cbnz    x0, 1f
+        lit     x0, x1, "X-CSRF-TOKEN"
+        bl      request_header
+        cbz     x0, 7f
+1:      cmp     x1, #TOKEN_LEN
+        b.ne    7f
+        la      x9, session_active
+        ldr     x9, [x9]
+        cbz     x9, 7f
+        la      x2, session_data
+        mov     w3, #0                  // OR of every XOR: no early exit
+        mov     x4, #TOKEN_LEN
+2:      ldrb    w5, [x0], #1
+        ldrb    w6, [x2], #1
+        eor     w5, w5, w6
+        orr     w3, w3, w5
+        subs    x4, x4, #1
+        b.ne    2b
+        cbz     w3, 8f
+7:      abort   419
+8:      next
+        restore x19, x20
+        ret_fn
+
+        .section .rodata
+sessions_dir:
+        .ascii  "storage/framework/sessions/"

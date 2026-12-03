@@ -152,7 +152,13 @@ fn exception_handler
         bl      response_json
         bl      render_error_json
         b       .Lland
-5:      bl      response_html
+5:      cmp     x25, #KIND_UDF          // web validation: back() with errors and old input
+        b.ne    6f
+        cmp     x24, #422
+        b.ne    6f
+        bl      session_validation_redirect
+        cbnz    x0, .Lland
+6:      bl      response_html
         bl      render_error_html
 .Lland:
         la      x9, in_exception

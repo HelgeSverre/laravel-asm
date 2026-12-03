@@ -92,6 +92,14 @@ fn ensure_storage
         lit     x1, x2, "storage/database\0"
         mov     x2, #0755
         syscall SYS_mkdirat
+        mov     x0, #AT_FDCWD
+        lit     x1, x2, "storage/framework\0"
+        mov     x2, #0755
+        syscall SYS_mkdirat
+        mov     x0, #AT_FDCWD
+        lit     x1, x2, "storage/framework/sessions\0"
+        mov     x2, #0755
+        syscall SYS_mkdirat
         ret_fn
 
 // run_migrations() -> x0 = number of migrations that ran
