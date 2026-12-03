@@ -216,7 +216,7 @@ cat << EOF
 
 ## Method
 
-**Machine.** $(meta host_cpu) ($(meta host_cores) cores), $(meta host_memory_gib) GiB, $(meta host_os). Docker $(meta docker_server) on $(meta docker_os)$([ -n "$(meta orbstack)" ] && echo " $(meta orbstack)"): a Linux $(meta docker_arch) VM (kernel $(meta docker_kernel)) with $(meta docker_ncpu) vCPUs and $(meta docker_memory_gib) GiB, cgroup $(meta docker_cgroup). Every image is linux/arm64 and runs natively, without emulation.
+**Machine.** $(meta host_cpu)$([ -n "$(meta host_instance)" ] && echo ", an EC2 $(meta host_instance)") ($(meta host_cores) cores), $(meta host_memory_gib) GiB, $(meta host_os). Docker $(meta docker_server) on $(meta docker_os)$([ -n "$(meta orbstack)" ] && echo " $(meta orbstack)"): a Linux $(meta docker_arch) VM (kernel $(meta docker_kernel)) with $(meta docker_ncpu) vCPUs and $(meta docker_memory_gib) GiB, cgroup $(meta docker_cgroup). Every image is linux/arm64 and runs natively, without emulation.
 
 **Isolation.** One server at a time, each in its own container on the user-defined bridge network \`laravel-bench\`, with \`--cpus $(meta server_cpus) --cpuset-cpus $(meta server_cpuset) --memory $(meta server_memory) --memory-swap $(meta server_memory)\`. The load generator runs in a separate container with \`--cpuset-cpus $(meta loadgen_cpuset)\`, and the cgroup sampler on CPU $(meta sampler_cpuset). Each server starts from a fresh container whose entrypoint runs \`migrate:fresh --seed\` before serving.
 
