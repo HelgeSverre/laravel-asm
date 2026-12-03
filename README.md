@@ -9,7 +9,7 @@
 <img src="https://img.shields.io/badge/libc-none-lightgrey?style=flat-square" alt="libc: none">
 <img src="https://img.shields.io/badge/runtime-none-lightgrey?style=flat-square" alt="runtime: none">
 <img src="https://img.shields.io/badge/build-95%20ms-success?style=flat-square" alt="build: 95 ms">
-<img src="https://img.shields.io/badge/tests-52%20passing-success?style=flat-square" alt="tests: 52 passing">
+<img src="https://img.shields.io/badge/tests-82%20passing-success?style=flat-square" alt="tests: 82 passing">
 <img src="https://img.shields.io/badge/%2Fup-253%2C948%20req%2Fs-ff2d20?style=flat-square" alt="/up: 253,948 req/s">
 <img src="https://img.shields.io/badge/instructions-32%20bits%20each-ff2d20?style=flat-square" alt="instructions: 32 bits each">
 <img src="https://img.shields.io/badge/PAC-production%20feature-orange?style=flat-square" alt="PAC: production feature">
@@ -137,9 +137,11 @@ All of the configuration lives in `.env`. The process environment wins over the 
 | ----------- | ------------- | --------------------------------------------------------------------------------------------- |
 | `APP_NAME`  | `laravel-asm` | `config('app.name')`. Shown in the layout and by `armtisan about`.                           |
 | `APP_ENV`   | `production`  | Shown by `armtisan about`.                                                                    |
-| `APP_DEBUG` | `false`       | When `true`, error pages and JSON errors include the faulting instruction and its symbol.     |
+| `APP_DEBUG` | `false`       | When `true`, error pages and JSON errors include the faulting instruction, its symbol and any `5xx` message. When `false`, they say the status and nothing else. |
 | `PORT`      | `8000`        | The port `armtisan serve` listens on. With `./armtisan serve`, use `APP_PORT` for the port on your machine instead. |
-| `WORKERS`   | `64`          | Prefork workers. Each worker serves one connection at a time, so set it to your peak number of connections. |
+| `WORKERS`   | `64`          | Prefork workers, at most 1,024. Each worker serves one connection at a time, so set it to your peak number of connections. |
+| `REQUEST_TIMEOUT` | `10`    | Seconds a client has to deliver a whole request. One that trickles in gets a `408`.           |
+| `SESSION_LOTTERY` | `2`     | Requests in a hundred that sweep expired session files: Laravel's `[2, 100]` lottery.         |
 
 ### Next Steps
 
@@ -184,7 +186,7 @@ Routes live in `routes/web.s` and `routes/api.s`. The most basic route accepts a
         delete  "/users/{user}",    UserController_destroy,   users.destroy
 ```
 
-The router provides `get`, `post`, `put`, `patch` and `delete`, plus `route METHOD, "/uri", Handler, name` for anything else. `GET` routes answer `HEAD` as well. A URI that matches with the wrong method is a `405`; one that matches nothing is a `404`. Trailing slashes are ignored.
+The router provides `get`, `post`, `put`, `patch` and `delete`, plus `route METHOD, "/uri", Handler, name` for anything else. `GET` routes answer `HEAD` as well. A URI that matches with the wrong method is a `405`, with an `Allow` header listing the methods that would have worked; one that matches nothing is a `404`. Trailing slashes are ignored.
 
 Each of these macros writes a 96-byte route record into a linker section named `routes`, and the router walks from `__start_routes` to `__stop_routes`. Route registration therefore happens at link time, which means `route:cache` is on by default and cannot be turned off.
 
@@ -368,7 +370,7 @@ The server supports HTTP/1.1 keep-alive, pipelining, `HEAD` and HTTP/1.0 clients
 | `response()->noContent()`                | `status 204`                                          |
 | `->withCookie(...)`                      | `bl response_header` with `"Set-Cookie"`              |
 
-Every response leaves in a single `writev`. The body is capped at 1 MiB, and anything larger is truncated rather than allowed to scribble over memory.
+Every response leaves in a single `writev`. The body is capped at 1 MiB. A response that outgrows it becomes a `507 Insufficient Storage` rather than a truncated `200` or a write past the end of the buffer. A `204` carries no `Content-Type` and no `Content-Length`, as RFC 9110 asks.
 
 ### Views & Blade
 
@@ -439,7 +441,7 @@ Expressions can be `$var`, `$var->attribute`, `'strings'`, numbers, and the help
 
 ### Session
 
-Routes in the `web` group get a session through the `StartSession` middleware. Sessions are 2,112-byte files in `storage/framework/sessions/`, named after 128 random bits from `getrandom(2)` and carried in the `laravel_asm_session` cookie (`HttpOnly`, `SameSite=Lax`, two hours). A cookie that doesn't name a valid session is replaced with a fresh one, never trusted.
+Routes in the `web` group get a session through the `StartSession` middleware. Sessions are 2,112-byte files in `storage/framework/sessions/`, named after 128 random bits from `getrandom(2)` and carried in the `laravel_asm_session` cookie (`HttpOnly`, `SameSite=Lax`, two hours). A cookie that doesn't name a valid session is replaced with a fresh one, never trusted. A session untouched for 120 minutes has expired and is not resumed, and, as in Laravel, two requests in a hundred sweep the directory of expired files (`SESSION_LOTTERY`).
 
 Flash data works the way you expect: it is available on the next request, then gone.
 
@@ -505,7 +507,7 @@ On web routes it becomes `back()->withErrors()->withInput()`: a redirect to the 
 | Leave the name empty        | `422` SP Alignment fault (EC 0x26)                                                    |
 | Dereference `NULL`          | `500` SError interrupt (EC 0x2F), from a real `SIGSEGV`                               |
 
-With `APP_DEBUG=true`, errors include the instruction that raised them and where it lives, as `"exception":"udf #404 at model_find_or_fail+0x…"`. The binary carries its own symbol table, linked in during a second pass.
+With `APP_DEBUG=true`, errors include the instruction that raised them and where it lives, as `"exception":"udf #404 at model_find_or_fail+0x…"`. The binary carries its own symbol table, linked in during a second pass. With `APP_DEBUG=false`, the page shows the status code and its reason phrase, a `4xx` keeps its message, and a `5xx` keeps only its reason phrase: nothing about which instruction it was, or which Arm exception it deserved. Production has no need to know.
 
 ### Debugging With `dd()`
 
@@ -695,7 +697,7 @@ test_posting_without_a_token_is_419() {
 | `assert_see`, `assert_dont_see`, `assert_body_is`   |                                                                          |
 | `assert_equals`, `assert_contains`, `fail`          |                                                                          |
 
-The suite has 52 tests covering the HTTP layer (keep-alive, pipelining, `HEAD`, malformed requests), the JSON API, Blade and the web screens, sessions and CSRF, and the console commands.
+The suite has 82 tests covering the HTTP layer (keep-alive, pipelining, `HEAD`, malformed requests), the JSON API, Blade and the web screens, sessions and CSRF, and the console commands. `SecurityTest.sh` holds a regression for every finding of an adversarial review: request smuggling, header injection, slowloris, records forged inside other records, a shutdown that signalled the wrong process group. Each of those tests fails on the code it was written against.
 
 ---
 
@@ -752,8 +754,8 @@ The binary is static and depends on nothing but a Linux kernel, so you may also 
 
 #### The Request Lifecycle
 
-1. **The supervisor** binds the socket (IPv6 dual-stack, falling back to IPv4) and `clone`s `WORKERS` processes. Workers die with their parent (`PR_SET_PDEATHSIG`), and the supervisor respawns any that crash.
-2. **A worker** `accept4`s a connection and reads into a 64 KiB buffer, handling partial reads, keep-alive and pipelined requests.
+1. **The supervisor** binds the socket (IPv6 dual-stack, falling back to IPv4) and `clone`s `WORKERS` processes. Workers die with their parent (`PR_SET_PDEATHSIG`), the supervisor respawns any that crash, and on `SIGTERM` it signals the workers it forked, by pid, and no one else.
+2. **A worker** `accept4`s a connection and reads into a 64 KiB buffer, handling partial reads, keep-alive, pipelined requests and `Expect: 100-continue`. The whole request has `REQUEST_TIMEOUT` seconds to arrive, timed with the generic timer (`cntvct_el0`, no syscall), and a client that stops reading is cut off by `SO_SNDTIMEO`.
 3. **The kernel** parses the request in place, resets the per-request arena, applies method spoofing and asks the router for a route.
 4. **The pipeline** runs the global middleware, the group's middleware, the route's middleware and the controller, each one calling the next with `bl`.
 5. **The response** is written with a single `writev`: status line, headers and body.
