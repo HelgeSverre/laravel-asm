@@ -617,6 +617,83 @@ fn DatabaseSeeder_run
 
 Factories are macros. You may find that you prefer it.
 
+### SQLite
+
+By default each table is a file of fixed-width records. Set `DB_CONNECTION=sqlite` to keep every table in one SQLite database instead:
+
+```ini
+DB_CONNECTION=sqlite
+DB_DATABASE=storage/database/database.sqlite
+```
+
+`DB_DATABASE` is optional and defaults to `storage/database/database.sqlite`. A relative path is resolved against the directory the binary runs in. Both settings come from the environment or from `.env`, and the environment takes precedence. Models, controllers and the Eloquent calls above do not change: the driver converts between SQLite rows and each model's struct.
+
+`./armtisan migrate` creates the database file if it does not exist, then creates each model's table with the SQL that Laravel's schema builder writes for `id()`, `string()` and `timestamps()`:
+
+```sql
+CREATE TABLE "users" ("id" integer primary key not null, "name" varchar not null, "email" varchar not null, "created_at" datetime, "updated_at" datetime)
+```
+
+`id` is an alias for the rowid, and new rows take the largest rowid plus one. Timestamps are stored as UTC text in `Y-m-d H:i:s` format, the way Laravel stores them. `delete()` removes the row. `migrate:fresh` drops every table and index in the database, moves their pages to the freelist and runs the migrations again.
+
+The driver implements the SQLite file format directly, without the SQLite library. The database is an ordinary SQLite 3 file that the `sqlite3` CLI and other SQLite clients can read and write while the application is running:
+
+```bash
+sqlite3 storage/database/database.sqlite 'SELECT id, name, created_at FROM users'
+sqlite3 storage/database/database.sqlite "INSERT INTO users (name, email, created_at, updated_at)
+    VALUES ('Sophie Wilson', 'sophie@example.com', datetime('now'), datetime('now'))"
+```
+
+Rows inserted by another client appear in `User::all()` and `User::find()`. Text longer than its field is cut to the field's size, and a `NULL` timestamp is `null` in JSON and blank in Blade. A timestamp stored as an integer is read as Unix seconds.
+
+#### What the Driver Supports
+
+| Area            | Support                                                                                                     |
+| --------------- | ----------------------------------------------------------------------------------------------------------- |
+| Pages           | Page sizes from 512 to 65536 bytes are read and written. New databases use 4096-byte pages.                  |
+| Table b-trees   | Leaf and interior pages, splits at any depth with the root page kept in place, and deletes that remove the cell, free empty pages and rebalance interior pages. |
+| Overflow pages  | Read, and freed when their row is deleted. Rows that the driver writes must fit in half a page.             |
+| Freelist        | Freed pages are added to the freelist and reused before the file grows.                                      |
+| Header          | The change counter, version-valid-for number, database size and schema cookie are updated on every write.   |
+| Locking         | SQLite's locking protocol: `fcntl` byte-range locks on the lock-byte page for `SHARED`, `RESERVED`, `PENDING` and `EXCLUSIVE`. A busy database is retried for five seconds. |
+| Rollback journal | The original pages are written to `<database>-journal` and synced before the database file is changed. Deleting the journal commits the transaction. A hot journal left by a crashed writer, whether this application or another client, is rolled back on the next open. |
+
+Every Eloquent call is its own transaction. Reads hold a `SHARED` lock while they run. Writes take `RESERVED`, write the journal, then take `EXCLUSIVE` while the database pages are written.
+
+#### Limitations
+
+- There is no SQL parser. The driver serves the Eloquent calls listed above (`find`, `findOrFail`, `all`, `count`, `create`, `save` and `delete`) and the `migrate`, `migrate:fresh` and `db:seed` commands.
+- A model's fields must be its table's columns, in the same order. The migration creates them that way.
+- Indexes are not maintained. Writes to a table that has an index are refused with a 500, while reads still work. Triggers do not fire.
+- Databases in WAL mode are refused (run `PRAGMA journal_mode=DELETE` to convert one), and databases with `auto_vacuum` enabled are read-only.
+- A row written by the driver must fit in half a page, which is 2 KiB with 4096-byte pages. Larger rows written by other clients are read through their overflow pages.
+- The journal is synced once before the database file is written, and the database is synced before the journal is deleted. SQLite's default, `synchronous=FULL`, syncs the journal twice.
+- One write transaction can touch at most 2,048 pages (16 MiB of page buffers). A transaction that needs more is a `507`.
+
+#### Errors
+
+| Situation                                  | Response                                                                                                 |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| The database file does not exist           | `500`: Database file at path [storage/database/database.sqlite] does not exist. Ensure this is an absolute path to the database. |
+| The table does not exist                   | `500`: SQLSTATE[HY000]: General error: 1 no such table: users. Did you run \`armtisan migrate\`?           |
+| Another connection holds the lock for more than five seconds | `500`: SQLSTATE[HY000]: General error: 5 database is locked                            |
+| The file is not a valid database           | `500`: SQLSTATE[HY000]: General error: 11 database disk image is malformed                                |
+| A row is missing                           | `404`, as with the default driver                                                                        |
+
+As with every `500`, the message is shown only when `APP_DEBUG` is true. Console commands print it with the error.
+
+#### Testing Against SQLite
+
+```bash
+DB_CONNECTION=sqlite ./armtisan test
+```
+
+This runs the whole suite against SQLite. The three tests that edit `users.db` byte by byte are skipped. `tests/Feature/SqliteTest.sh` runs with either setting: it starts its own instance with `DB_CONNECTION=sqlite` and checks each database the driver writes with the `sqlite3` CLI, using `PRAGMA integrity_check`. It covers 20,000 inserts to a b-tree three levels deep, deletes spread across thousands of pages, a 512-byte-page database grown four levels deep and emptied again, `sqlite3` and the application writing at the same time, and hot journals left by a killed `sqlite3` and by a killed application.
+
+Setting `DB_TEST_CRASH=1` makes a write transaction kill its own process right after it writes its first database page, which leaves a hot journal behind. The suite uses it to check that both `sqlite3` and the driver roll such a transaction back.
+
+The driver lives in `framework/src/Database/SQLite/`: `Pager.s` handles the file, locks, page cache, freelist and journal, `BTree.s` the table b-trees, `Record.s` the record format and the conversion to and from structs, and `Connection.s` the schema and the Eloquent entry points.
+
 ---
 
 ## Armtisan Console
@@ -815,7 +892,7 @@ Laravel for AArch64 is in **early development**.
 | `udf #404`, `brk #0xdd`                    | ✅ Shipped             |
 | `armtisan lint`                            | ✅ Shipped             |
 | `epoll` event loop                         | ✅ Shipped             |
-| SQLite driver                              | 🚧 In progress         |
+| SQLite driver                              | ✅ Shipped             |
 | Branch Target Identification route guards  | 🗓️ Planned             |
 | Authentication                             | 🗓️ Planned             |
 | Queues                                     | 🗓️ Planned             |
