@@ -99,6 +99,7 @@ controller WorkCommand_handle
 2:      out     ".\n\n"
         mov     x0, #1
         bl      out_flush
+        mov     x19, #0                 // --once: waited for a job already
 
 .Lwork:
         mov     x0, #SIG_UNBLOCK        // a stop signal that came during the last job lands here
@@ -128,10 +129,10 @@ controller WorkCommand_handle
 4:      la      x9, opt_stop            // nothing to do
         ldr     x9, [x9]
         cbnz    x9, 8f
+        cbnz    x19, 8f                 // --once: still nothing after one wait
         bl      worker_wait
         la      x9, opt_once
-        ldr     x9, [x9]
-        cbnz    x9, 8f
+        ldr     x19, [x9]
         b       .Lwork
 8:      mov     x0, #0
 9:      restore x19, x20
@@ -547,9 +548,10 @@ fn worker_reclaim
         la      x9, retry_after
         ldr     x19, [x9]
         cbz     x19, 9f
+        ldr     x21, =1000000000
+        mul     x19, x19, x21           // in ns
         bl      realtime
         mov     x20, x0                 // now, ns
-        mov     x21, x1                 // now, s
         la      x9, queue_reserved_fd
         ldr     x0, [x9]
         bl      dir_rewind
@@ -567,8 +569,9 @@ fn worker_reclaim
         syscall SYS_newfstatat
         tbnz    x0, #63, 1b
         la      x9, statbuf
-        ldr     x9, [x9, #ST_mtime]
-        sub     x9, x21, x9
+        ldp     x9, x10, [x9, #ST_mtime] // st_mtime, st_mtime_nsec: when it was reserved
+        madd    x9, x9, x21, x10
+        sub     x9, x20, x9
         cmp     x9, x19
         b.le    1b
         la      x0, new_name
@@ -698,10 +701,10 @@ fn worker_max_tries
         ldr     x0, [x9]
 2:      ret_fn
 
-// worker_exception(): what ended the job, as text in cur_rec's exception
+// worker_exception(): what ended the job, as text in cur_rec's exception. What the job left in
+// out_buf, such as half a mail, is dropped, as a failed request's half-built response is.
 fn worker_exception
-        mov     x0, #1                  // what the job printed goes out first
-        bl      out_flush
+        bl      out_reset
         bl      render_summary_text     // "udf #404 at model_find_or_fail+0x14"
         la      x9, abort_message
         ldp     x0, x1, [x9]
