@@ -104,6 +104,7 @@ fn exception_handler
         cbnz    x9, .Ldouble_fault
         mov     x9, #1
         str     x9, [x22]
+        bl      sqlite_abort_cleanup    // no lock or half-written journal outlives the request
 
         ldr     x23, [x21, #UC_PC]
         la      x9, exc_pc

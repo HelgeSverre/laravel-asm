@@ -3,6 +3,9 @@
 // Eloquent. One file per table, fixed-width records, record n at (n - 1) * size.
 // find() is one pread on a file the worker keeps open. all() is one read. Writes take an flock.
 // Deletes clear a flag byte: every delete is a soft delete, and the bytes stay where they were.
+//
+// With DB_CONNECTION=sqlite each call goes to the SQLite driver instead (SQLite/Connection.s),
+// which reads and writes the same structs.
 
         .include "framework/include/laravel.inc"
 
@@ -85,6 +88,11 @@ fn model_reader
 
 // model_find(x0 desc, x1 id) -> x0 = record (in the arena), or 0. User::find($id)
 fn model_find
+        bl      db_sqlite
+        cbz     x9, 0f
+        bl      sqlite_find
+        ret_fn
+0:
         save    x19, x20
         save    x21, x22
         save    x23, x24
@@ -135,6 +143,11 @@ fn model_find_or_fail
 
 // model_all(x0 desc) -> x0 = first record, x1 = count. User::all(), deleted rows skipped.
 fn model_all
+        bl      db_sqlite
+        cbz     x9, 0f
+        bl      sqlite_all
+        ret_fn
+0:
         save    x19, x20
         save    x21, x22
         save    x23, x24
@@ -208,6 +221,11 @@ fn model_all
 
 // model_create(x0 desc, x1 record) -> x0 = id. User::create([...]): an append, under flock.
 fn model_create
+        bl      db_sqlite
+        cbz     x9, 0f
+        bl      sqlite_create
+        ret_fn
+0:
         save    x19, x20
         save    x21, x22
         mov     x19, x0
@@ -247,6 +265,11 @@ fn model_create
 
 // model_save(x0 desc, x1 record): $user->save() for an existing record; touches updated_at
 fn model_save
+        bl      db_sqlite
+        cbz     x9, 0f
+        bl      sqlite_save
+        ret_fn
+0:
         save    x19, x20
         save    x21, x22
         mov     x19, x0
@@ -276,6 +299,11 @@ fn model_save
 
 // model_delete(x0 desc, x1 record): $user->delete(). Clears the flag; the bytes remain.
 fn model_delete
+        bl      db_sqlite
+        cbz     x9, 0f
+        bl      sqlite_delete
+        ret_fn
+0:
         save    x19, x20
         mov     x19, x0
         mov     x20, x1
@@ -289,6 +317,11 @@ fn model_delete
 // model_count(x0 desc) -> x0 = User::count(). Streams the table through count_buf: no arena,
 // so it works at any size. Counts what all() would return.
 fn model_count
+        bl      db_sqlite
+        cbz     x9, 0f
+        bl      sqlite_count
+        ret_fn
+0:
         save    x19, x20
         save    x21, x22
         save    x23, x24
@@ -428,10 +461,14 @@ fn out_field
 21:     bl      out_json_str
         b       9f
 3:      ldr     x0, [x19, x10]
+        cbz     x0, 32f                 // NULL: nothing in HTML, null in JSON
         cbnz    x21, 31f
         bl      out_datetime
         b       9f
 31:     bl      out_iso8601
+        b       9f
+32:     cbz     x21, 9f
+        out     "null"
 9:      restore x21, x22
         restore x19, x20
         ret_fn

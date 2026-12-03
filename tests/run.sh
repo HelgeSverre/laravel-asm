@@ -20,7 +20,10 @@ APP_DEBUG=true
 PORT=$PORT
 WORKERS=4
 ENV
+[ -n "${DB_CONNECTION:-}" ] && echo "DB_CONNECTION=$DB_CONNECTION" >> "$WORK/.env"   # DB_CONNECTION=sqlite ./armtisan test
+DRIVER=${DB_CONNECTION:-files}
 cd "$WORK"
+printf '\n  Database: \e[1m%s\e[0m\n' "$DRIVER"
 
 artisan() { "$BIN" "$@"; }
 
@@ -63,11 +66,16 @@ serve_also() { # serve_also PORT [VAR=value...]: a second instance on PORT, its 
     fail "the instance on port $port did not boot"
 }
 stop_also() { kill "$OTHER" 2>/dev/null; wait "$OTHER" 2>/dev/null; }
+db_file() { # the file the current driver keeps the users in
+    if [ "$DRIVER" = sqlite ]; then echo storage/database/database.sqlite; else echo storage/database/users.db; fi
+}
 
 # ---- assertions -------------------------------------------------------------------------------
 FAILED=0
 PASSED=0
+SKIPPED=0
 CURRENT_FAILED=0
+CURRENT_SKIPPED=""
 
 fail() {
     CURRENT_FAILED=1
@@ -80,6 +88,7 @@ assert_header() { grep -qiF -- "$1" <<< "$HEADERS" || fail "missing header: $1";
 assert_body_is() { [ "$BODY" = "$1" ] || fail "body was: ${BODY:0:200}"; }
 assert_equals() { [ "$1" = "$2" ] || fail "expected [$1], got [$2]"; }
 assert_contains() { grep -qF -- "$2" <<< "$1" || fail "[$2] not in: ${1:0:300}"; }
+skip() { CURRENT_SKIPPED=$1; }   # skip "reason"; return: the test does not apply to this driver
 
 # ---- run --------------------------------------------------------------------------------------
 for file in "$APP"/tests/Feature/*.sh; do
@@ -90,10 +99,14 @@ for file in "$APP"/tests/Feature/*.sh; do
     for t in $(declare -F | awk '{print $3}' | grep '^test_'); do
         if [ -n "$FILTER" ] && [[ $t != *$FILTER* ]]; then unset -f "$t"; continue; fi
         CURRENT_FAILED=0
+        CURRENT_SKIPPED=""
         rm -f "$JAR"
         "$t"
         name=${t#test_}
-        if [ $CURRENT_FAILED = 0 ]; then
+        if [ -n "$CURRENT_SKIPPED" ] && [ $CURRENT_FAILED = 0 ]; then
+            SKIPPED=$((SKIPPED + 1))
+            printf '  \e[33m-\e[0m %s \e[90m(skipped: %s)\e[0m\n' "${name//_/ }" "$CURRENT_SKIPPED"
+        elif [ $CURRENT_FAILED = 0 ]; then
             PASSED=$((PASSED + 1))
             printf '  \e[32m✓\e[0m %s\n' "${name//_/ }"
         else
@@ -106,7 +119,9 @@ done
 
 printf '\n  Tests:    '
 [ $FAILED -gt 0 ] && printf '\e[31m%d failed\e[0m, ' "$FAILED"
-printf '\e[32m%d passed\e[0m\n\n' "$PASSED"
+printf '\e[32m%d passed\e[0m' "$PASSED"
+[ $SKIPPED -gt 0 ] && printf ', \e[33m%d skipped\e[0m' "$SKIPPED"
+printf '\n\n'
 if [ $FAILED -gt 0 ]; then
     printf '  serve.log:\n'
     tail -20 "$WORK/serve.log"
