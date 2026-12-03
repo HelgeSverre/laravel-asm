@@ -10,7 +10,7 @@
 <img src="https://img.shields.io/badge/runtime-none-lightgrey?style=flat-square" alt="runtime: none">
 <img src="https://img.shields.io/badge/build-95%20ms-success?style=flat-square" alt="build: 95 ms">
 <img src="https://img.shields.io/badge/tests-82%20passing-success?style=flat-square" alt="tests: 82 passing">
-<img src="https://img.shields.io/badge/%2Fup-253%2C948%20req%2Fs-ff2d20?style=flat-square" alt="/up: 253,948 req/s">
+<img src="https://img.shields.io/badge/%2Fapi%2Fusers%2F1-3.3%C3%97%20Laravel%20Rust-ff2d20?style=flat-square" alt="/api/users/1: 3.3× Laravel Rust">
 <img src="https://img.shields.io/badge/instructions-32%20bits%20each-ff2d20?style=flat-square" alt="instructions: 32 bits each">
 <img src="https://img.shields.io/badge/PAC-production%20feature-orange?style=flat-square" alt="PAC: production feature">
 <img src="https://img.shields.io/badge/understanding-optional-lightgrey?style=flat-square" alt="understanding: optional">
@@ -33,9 +33,10 @@
 
 <table>
 <tr><th></th><th>Laravel for AArch64</th><th>Laravel Rust</th><th>Laravel Go</th><th>Laravel (PHP, Octane)</th></tr>
-<tr><td><code>GET /up</code></td><td>🏆 <b>253,948 req/s</b></td><td>231,728 req/s</td><td>79,621 req/s</td><td>2,396 req/s</td></tr>
-<tr><td>Peak memory</td><td>🏆 <b>2.6 MiB</b></td><td>31.2 MiB</td><td>25.9 MiB</td><td>175.9 MiB</td></tr>
-<tr><td>Docker image</td><td>🏆 <b>395 KB</b></td><td>195 MB</td><td>182 MB</td><td>1.00 GB</td></tr>
+<tr><td><code>GET /api/users/1</code></td><td>🏆 <b>168,615 req/s</b></td><td>51,004 req/s</td><td>17,340 req/s</td><td>1,818 req/s</td></tr>
+<tr><td><code>GET /up</code></td><td>216,181 req/s</td><td>🏆 <b>229,412 req/s</b></td><td>70,834 req/s</td><td>2,198 req/s</td></tr>
+<tr><td>Peak memory</td><td>🏆 <b>3.5 MiB</b></td><td>45.2 MiB</td><td>20.9 MiB</td><td>178.4 MiB</td></tr>
+<tr><td>Docker image</td><td>🏆 <b>399 KB</b></td><td>195 MB</td><td>182 MB</td><td>1.00 GB</td></tr>
 <tr><td>Lines you will understand</td><td>0</td><td>Some</td><td>Some</td><td>Most</td></tr>
 </table>
 
@@ -708,17 +709,21 @@ Every framework gets the same box: one CPU and 1 GB of memory in its own contain
 <!-- BENCHMARK-RESULTS -->
 | Framework                           | Endpoint        | Requests / sec | p50      | p99      | Peak memory |
 | ----------------------------------- | --------------- | -------------: | -------: | -------: | ----------: |
-| **Laravel for AArch64**             | `/up`           | **253,948**    | 0.22 ms  | 0.65 ms  | **2.6 MiB** |
-| Laravel Rust                        | `/up`           | 231,728        | 0.27 ms  | 0.44 ms  | 31.2 MiB    |
-| Laravel Go                          | `/up`           | 79,621         | 0.75 ms  | 2.05 ms  | 25.9 MiB    |
-| Laravel (PHP, Octane + FrankenPHP)  | `/up`           | 2,396          | 26.75 ms | 44.96 ms | 175.9 MiB   |
-| **Laravel for AArch64**             | `/api/users/1`  | Re-running on the current build |  |  |      |
-| Laravel Rust                        | `/api/users/1`  | 52,191         | 1.15 ms  | 2.52 ms  | 45.2 MiB    |
-| Laravel Go                          | `/api/users/1`  | 18,999         | 3.06 ms  | 4.87 ms  | 15.3 MiB    |
-| Laravel (PHP, Octane + FrankenPHP)  | `/api/users/1`  | 1,954          | 32.03 ms | 53.97 ms | 178.9 MiB   |
+| **Laravel for AArch64**             | `/api/users/1`  | **168,615**    | 0.35 ms  | 0.85 ms  | **3.3 MiB** |
+| Laravel Rust                        | `/api/users/1`  | 51,004         | 1.17 ms  | 2.63 ms  | 45.2 MiB    |
+| Laravel Go                          | `/api/users/1`  | 17,340         | 3.30 ms  | 8.53 ms  | 20.9 MiB    |
+| Laravel (PHP, Octane + FrankenPHP)  | `/api/users/1`  | 1,818          | 33.26 ms | 80.22 ms | 177.5 MiB   |
+| Laravel for AArch64                 | `/up`           | 216,181        | 0.25 ms  | 0.78 ms  | **3.5 MiB** |
+| Laravel Rust                        | `/up`           | **229,412**    | 0.27 ms  | 0.44 ms  | 31.6 MiB    |
+| Laravel Go                          | `/up`           | 70,834         | 0.81 ms  | 2.96 ms  | 11.3 MiB    |
+| Laravel (PHP, Octane + FrankenPHP)  | `/up`           | 2,198          | 27.66 ms | 72.37 ms | 178.4 MiB   |
+
+<sub>Run `20261203T204647Z`, commit `eab040b`. Every row from the same run.</sub>
 <!-- /BENCHMARK-RESULTS -->
 
-Laravel Rust has the better tail latency on `/up`. We have chosen not to mention this.
+On `/api/users/1`, the route that reads a database, Laravel for AArch64 serves 3.3 times as many requests as Laravel Rust, at under a third of the latency, in under a tenth of the memory.
+
+On `/up`, Laravel Rust is ahead by 6% and has the better tail latency. The two trade places on `/up` between runs: an earlier run of this harness measured 253,948 requests per second for us against 231,728 for Rust. We have printed the run in which we lost, because the harness writes this table and we do not.
 
 In fairness, which we include only because it is required:
 
@@ -732,7 +737,7 @@ The harness, its images and every raw number live in [`benchmarks/`](benchmarks/
 
 ## Deployment
 
-The repository includes a production `Dockerfile`. It builds and strips the binary, runs `migrate:fresh --seed` at build time and copies the result into an image that is `FROM scratch`. The whole image is 395 KB:
+The repository includes a production `Dockerfile`. It builds and strips the binary, runs `migrate:fresh --seed` at build time and copies the result into an image that is `FROM scratch`. The whole image is 399 KB:
 
 ```bash
 docker build --platform linux/arm64 -t laravel-asm .
