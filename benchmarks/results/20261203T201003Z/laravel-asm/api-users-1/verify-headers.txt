@@ -1,0 +1,5 @@
+GET http://laravel-asm:8000/api/users/1
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Content-Length: 23
+
