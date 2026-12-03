@@ -21,7 +21,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TARBALL = path.resolve(
     process.argv[2] ??
         process.env.AARCHMRS ??
-        '/Users/helge/code/arm-docs/source/AARCHMRS_OPENSOURCE_A_profile_FAT-2026-09.tar.gz',
+        path.join(ROOT, '../arm-docs/source/AARCHMRS_OPENSOURCE_A_profile_FAT-2026-09.tar.gz'),
 );
 const OUT_DIR = path.join(ROOT, 'framework/src/Console/data');
 
