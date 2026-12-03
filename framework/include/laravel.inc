@@ -12,14 +12,17 @@
 // ---------------------------------------------------------------------------------------------
         .set SYS_flock, 32
         .set SYS_mkdirat, 34
+        .set SYS_unlinkat, 35
         .set SYS_ftruncate, 46
         .set SYS_openat, 56
         .set SYS_close, 57
+        .set SYS_getdents64, 61
         .set SYS_read, 63
         .set SYS_write, 64
         .set SYS_writev, 66
         .set SYS_pread64, 67
         .set SYS_pwrite64, 68
+        .set SYS_newfstatat, 79
         .set SYS_fstat, 80
         .set SYS_exit, 93
         .set SYS_exit_group, 94
@@ -46,6 +49,7 @@
         .set O_CREAT, 0100
         .set O_TRUNC, 01000
         .set O_APPEND, 02000
+        .set O_DIRECTORY, 040000         // arm64's value, not x86's
         .set O_CLOEXEC, 02000000
         .set LOCK_SH, 1
         .set LOCK_EX, 2
@@ -59,6 +63,7 @@
         .set SOL_SOCKET, 1
         .set SO_REUSEADDR, 2
         .set SO_RCVTIMEO, 20
+        .set SO_SNDTIMEO, 21
         .set IPPROTO_TCP, 6
         .set TCP_NODELAY, 1
         .set IPPROTO_IPV6, 41

@@ -174,7 +174,17 @@ fn response_send
         mov     x0, x22
         bl      memcpy
         add     x22, x22, x24
-        lit     x1, x2, "\r\nContent-Type: "
+        ldr     x9, [x23, #RES_status]  // a 204 has no body and no headers that describe one
+        cmp     x9, #204
+        b.ne    5f
+        la      x9, out_len
+        str     xzr, [x9]
+        mov     w9, #'\r'
+        strb    w9, [x22], #1
+        mov     w9, #'\n'
+        strb    w9, [x22], #1
+        b       6f
+5:      lit     x1, x2, "\r\nContent-Type: "
         mov     x24, x2
         mov     x0, x22
         bl      memcpy
@@ -199,7 +209,7 @@ fn response_send
         strb    w9, [x22], #1
         mov     w9, #'\n'
         strb    w9, [x22], #1
-        cbnz    x20, 1f
+6:      cbnz    x20, 1f
         lit     x1, x2, "Connection: close\r\n"
         mov     x24, x2
         mov     x0, x22
@@ -282,6 +292,7 @@ status_table:
         reason  403, "Forbidden"
         reason  404, "Not Found"
         reason  405, "Method Not Allowed"
+        reason  408, "Request Timeout"
         reason  411, "Length Required"
         reason  413, "Content Too Large"
         reason  418, "I'm a teapot"

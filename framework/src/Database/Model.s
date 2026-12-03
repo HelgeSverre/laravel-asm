@@ -6,9 +6,12 @@
 
         .include "framework/include/laravel.inc"
 
+        .set COUNT_BUF, 0x10000
+
         .bss
-        .balign 8
+        .balign 16
 statbuf:        .skip 128
+count_buf:      .skip COUNT_BUF
 
         .text
 
@@ -117,9 +120,13 @@ fn model_all
         mov     x11, x22                // read cursor
         mov     x12, x22                // write cursor
         mov     x24, #0                 // live count
+        mov     x14, #1                 // the id the slot must carry
 3:      cbz     x10, 6f
         ldr     x13, [x11, #REC_flags]
         cmp     x13, #1
+        b.ne    5f
+        ldr     x13, [x11, #REC_id]     // like find(): a slot holding another id is not a user
+        cmp     x13, x14
         b.ne    5f
         cmp     x11, x12
         b.eq    4f
@@ -128,12 +135,15 @@ fn model_all
         mov     x2, x9
         stp     x9, x10, [sp, #-16]!
         stp     x11, x12, [sp, #-16]!
+        str     x14, [sp, #-16]!
         bl      memcpy
+        ldr     x14, [sp], #16
         ldp     x11, x12, [sp], #16
         ldp     x9, x10, [sp], #16
 4:      add     x12, x12, x9
         add     x24, x24, #1
 5:      add     x11, x11, x9
+        add     x14, x14, #1
         sub     x10, x10, #1
         b       3b
 6:      mov     x0, x22
@@ -223,10 +233,52 @@ fn model_delete
         restore x19, x20
         ret_fn
 
-// model_count(x0 desc) -> x0 = User::count()
+// model_count(x0 desc) -> x0 = User::count(). Streams the table through count_buf: no arena,
+// so it works at any size. Counts what all() would return.
 fn model_count
-        bl      model_all
-        mov     x0, x1
+        save    x19, x20
+        save    x21, x22
+        save    x23, x24
+        mov     x19, x0
+        mov     x1, #O_RDONLY
+        bl      model_open
+        mov     x20, x0                 // fd
+        ldr     x21, [x19, #MD_size]
+        mov     x9, #COUNT_BUF
+        udiv    x22, x9, x21
+        mul     x22, x22, x21           // whole records per read
+        mov     x23, #0                 // file offset
+        mov     x24, #0                 // live count
+1:      mov     x0, x20
+        la      x1, count_buf
+        mov     x2, x22
+        mov     x3, x23
+        syscall SYS_pread64
+        cmp     x0, #1
+        b.lt    9f
+        udiv    x10, x0, x21            // whole records in this read
+        cbz     x10, 9f                 // a torn tail
+        udiv    x11, x23, x21
+        add     x11, x11, #1            // the id the first one must carry
+        madd    x23, x10, x21, x23
+        la      x12, count_buf
+2:      ldr     x13, [x12, #REC_flags]
+        cmp     x13, #1
+        b.ne    3f
+        ldr     x13, [x12, #REC_id]
+        cmp     x13, x11
+        cinc    x24, x24, eq
+3:      add     x12, x12, x21
+        add     x11, x11, #1
+        subs    x10, x10, #1
+        b.ne    2b
+        b       1b
+9:      mov     x0, x20
+        syscall SYS_close
+        mov     x0, x24
+        restore x23, x24
+        restore x21, x22
+        restore x19, x20
         ret_fn
 
 // model_new(x0 desc) -> x0 = a zeroed record in the arena: new User

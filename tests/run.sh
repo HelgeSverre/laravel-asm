@@ -45,7 +45,7 @@ request() { # request METHOD PATH [curl args...]
     shift 2
     BODY=$(curl -s -X "$method" -D "$HEADERS_FILE" -b "$JAR" -c "$JAR" "$@" "$BASE$path")
     HEADERS=$(tr -d '\r' < "$HEADERS_FILE")
-    STATUS=$(head -1 <<< "$HEADERS" | cut -d' ' -f2)
+    STATUS=$(grep '^HTTP/' <<< "$HEADERS" | tail -1 | cut -d' ' -f2)   # past any 100 Continue
 }
 get() { request GET "$@"; }
 post() { request POST "$@"; }

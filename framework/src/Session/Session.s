@@ -25,6 +25,9 @@
 
         .set ID_LEN, 32
         .set DIR_LEN, 27                // "storage/framework/sessions/"
+        .set LIFETIME, 7200             // config('session.lifetime'): 120 minutes, in seconds
+        .set ST_mtime, 88               // struct stat on arm64
+        .set DENTS_SIZE, 4096
 
         .bss
         .balign 16
@@ -34,6 +37,8 @@ session_data:   .skip SESS_SIZE
 session_prev:   .skip NSLOTS * SLOT_SIZE
 random_buf:     .skip 32
 cookie_buf:     .skip 128
+sess_stat:      .skip 128
+dents:          .skip DENTS_SIZE
 
         .text
 
@@ -136,12 +141,24 @@ fn session_load
         syscall SYS_openat
         tbnz    x0, #63, 8f
         mov     x19, x0
+        la      x1, sess_stat           // expired sessions read as missing, as in Laravel's file handler
+        syscall SYS_fstat
+        mov     x20, #0
+        tbnz    x0, #63, 7f
+        bl      now
+        la      x9, sess_stat
+        ldr     x9, [x9, #ST_mtime]
+        sub     x0, x0, x9
+        mov     x9, #LIFETIME
+        cmp     x0, x9
+        b.gt    7f
+        mov     x0, x19
         la      x1, session_data
         ldr     x2, =SESS_SIZE
         mov     x3, #0
         syscall SYS_pread64
         mov     x20, x0
-        mov     x0, x19
+7:      mov     x0, x19
         syscall SYS_close
         ldr     x9, =SESS_SIZE
         cmp     x20, x9
@@ -150,6 +167,83 @@ fn session_load
         b       9f
 8:      mov     x0, #0
 9:      restore x19, x20
+        ret_fn
+
+// session_gc(): Laravel's lottery. SESSION_LOTTERY requests in 100 (default 2) sweep the
+// directory and unlink every session file untouched for longer than the lifetime.
+fn session_gc
+        save    x19, x20
+        save    x21, x22
+        save    x23, x24
+        lit     x0, x1, "SESSION_LOTTERY"
+        mov     x2, #2
+        bl      env_int
+        mov     x19, x0
+        la      x0, random_buf
+        mov     x1, #2
+        mov     x2, #0
+        syscall SYS_getrandom
+        cmp     x0, #2
+        b.ne    9f
+        la      x9, random_buf
+        ldrh    w9, [x9]
+        mov     w10, #100
+        udiv    w11, w9, w10
+        msub    w9, w11, w10, w9        // 0..99
+        cmp     x9, x19
+        b.hs    9f
+        bl      now
+        mov     x20, x0
+        mov     x0, #AT_FDCWD
+        la      x1, sessions_dir_z
+        mov     x2, #(O_RDONLY | O_DIRECTORY)
+        orr     x2, x2, #O_CLOEXEC
+        mov     x3, #0
+        syscall SYS_openat
+        tbnz    x0, #63, 9f
+        mov     x21, x0
+1:      mov     x0, x21                 // a page of entries
+        la      x1, dents
+        mov     x2, #DENTS_SIZE
+        syscall SYS_getdents64
+        cmp     x0, #1
+        b.lt    8f
+        la      x22, dents
+        add     x23, x22, x0
+2:      cmp     x22, x23
+        b.hs    1b
+        add     x24, x22, #19           // d_name
+        mov     x0, x24
+        mov     x1, #ID_LEN + 1
+        bl      strnlen
+        mov     x1, x0
+        mov     x0, x24
+        bl      is_session_id           // only files the driver itself named
+        cbz     x0, 3f
+        mov     x0, x21
+        mov     x1, x24
+        la      x2, sess_stat
+        mov     x3, #0x100              // AT_SYMLINK_NOFOLLOW
+        syscall SYS_newfstatat
+        tbnz    x0, #63, 3f
+        la      x9, sess_stat
+        ldr     x9, [x9, #ST_mtime]
+        sub     x9, x20, x9
+        mov     x10, #LIFETIME
+        cmp     x9, x10
+        b.le    3f
+        mov     x0, x21
+        mov     x1, x24
+        mov     x2, #0
+        syscall SYS_unlinkat
+3:      ldrh    w9, [x22, #16]          // d_reclen
+        add     x22, x22, x9
+        b       2b
+8:      mov     x0, x21
+        syscall SYS_close
+9:      restore x23, x24
+        restore x21, x22
+        restore x19, x20
         ret_fn
 
 // session_start(): StartSession's work. Loads or creates the session and sets the cookie.
@@ -376,6 +470,7 @@ fn session_validation_redirect
 middleware StartSession
         bl      session_start
         next
+        bl      session_gc
         ret_fn
 
 // VerifyCsrfToken: every state-changing request must echo the session's _token, as a form
@@ -419,3 +514,5 @@ middleware VerifyCsrfToken
         .section .rodata
 sessions_dir:
         .ascii  "storage/framework/sessions/"
+sessions_dir_z:
+        .asciz  "storage/framework/sessions"

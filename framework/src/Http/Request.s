@@ -262,7 +262,23 @@ fn request_parse
         b       .Lheader
 
 .Ldone:
-        ldr     x9, [x21, #REQ_body_len] // no Content-Length: no body
+        mov     x22, #0                 // Host: HTTP/1.1 needs exactly one, 1.0 at most one
+        ldr     x23, [x21, #REQ_nheaders] // (RFC 9112 3.2)
+        add     x24, x21, #REQ_headers
+41:     cbz     x23, 42f
+        ldp     x0, x1, [x24]
+        lit     x2, x3, "host"
+        bl      memieq
+        add     x22, x22, x0
+        add     x24, x24, #32
+        sub     x23, x23, #1
+        b       41b
+42:     cmp     x22, #1
+        b.hi    .Lbad
+        ldr     x9, [x21, #REQ_version]
+        cbz     x9, 43f
+        cbz     x22, .Lbad
+43:     ldr     x9, [x21, #REQ_body_len] // no Content-Length: no body
         cmn     x9, #1
         csel    x9, xzr, x9, eq
         str     x9, [x21, #REQ_body_len]

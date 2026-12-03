@@ -6,6 +6,7 @@
         .include "framework/include/laravel.inc"
 
         .set REQ_BUF_SIZE, 0x10000      // 64 KiB: headers and body together
+        .set WORKERS_MAX, 1024
 
         .bss
         .balign 16
@@ -15,6 +16,8 @@ listen_fd:      .skip 8
 workers:        .skip 8
 port:           .skip 8
 wstatus:        .skip 8
+deadline:       .skip 8                 // REQUEST_TIMEOUT in generic-timer ticks
+pids:           .skip 8 * WORKERS_MAX   // the supervisor's own children, so shutdown signals only them
 
         .data
         .balign 8
@@ -38,7 +41,19 @@ controller ServeCommand_handle
         bl      env_int
         cmp     x0, #1
         csinc   x0, x0, xzr, hs         // at least one
+        mov     x9, #WORKERS_MAX
+        cmp     x0, x9
+        csel    x0, x0, x9, ls          // and at most WORKERS_MAX
         la      x9, workers
+        str     x0, [x9]
+        lit     x0, x1, "REQUEST_TIMEOUT" // seconds to deliver a whole request: slowloris gets a 408
+        mov     x2, #10
+        bl      env_int
+        cmp     x0, #1
+        csinc   x0, x0, xzr, hs
+        mrs     x9, cntfrq_el0
+        mul     x0, x0, x9
+        la      x9, deadline
         str     x0, [x9]
 
         bl      server_listen
@@ -67,12 +82,15 @@ controller ServeCommand_handle
         bl      signal_handle
 
         la      x9, workers
-        ldr     x19, [x9]
-1:      cbz     x19, 2f
+        ldr     x20, [x9]
+        mov     x19, #0
+1:      cmp     x19, x20
+        b.hs    2f
+        mov     x0, x19
         bl      spawn_worker
-        sub     x19, x19, #1
+        add     x19, x19, #1
         b       1b
-2:      // supervise: a worker that dies is replaced
+2:      // supervise: a worker that dies is replaced in its slot
         mov     x0, #-1
         la      x1, wstatus
         mov     x2, #0
@@ -81,6 +99,16 @@ controller ServeCommand_handle
         cmn     x0, #EINTR
         b.eq    2b
         tbnz    x0, #63, 8f             // no children left
+        la      x9, pids
+        mov     x19, #0
+3:      cmp     x19, x20
+        b.hs    2b                      // not one of ours
+        ldr     x10, [x9, x19, lsl #3]
+        cmp     x10, x0
+        b.eq    4f
+        add     x19, x19, #1
+        b       3b
+4:      mov     x0, x19
         bl      spawn_worker
         b       2b
 8:      mov     x0, #0
@@ -96,14 +124,21 @@ controller ServeCommand_handle
 10:     restore x19, x20
         ret_fn
 
-// supervisor_shutdown(signo): stop the workers, then ourselves
+// supervisor_shutdown(signo): stop our workers, then ourselves. Only the pids we forked:
+// kill(0) would also reach whoever launched us in the same process group.
 fn supervisor_shutdown
-        mov     x0, #SIGTERM
-        bl      signal_ignore
-        mov     x0, #0                  // our process group
+        la      x19, pids
+        la      x9, workers
+        ldr     x20, [x9]
+1:      cbz     x20, 2f
+        ldr     x0, [x19], #8
+        sub     x20, x20, #1
+        cmp     x0, #1
+        b.le    1b
         mov     x1, #SIGTERM
         syscall SYS_kill
-        mov     x0, #0
+        b       1b
+2:      mov     x0, #0
         syscall SYS_exit_group
 
 // server_listen() -> x0 = fd, or negative. [::]:PORT dual-stack, falling back to 0.0.0.0.
@@ -171,8 +206,9 @@ fn server_listen
 9:      restore x19, x20
         ret_fn
 
-// spawn_worker(): fork(); the child never returns
+// spawn_worker(x0 slot): fork() and remember the pid in pids[slot]; the child never returns
 fn spawn_worker
+        mov     x9, x0
         mov     x0, #SIGCHLD
         mov     x1, #0
         mov     x2, #0
@@ -180,6 +216,8 @@ fn spawn_worker
         mov     x4, #0
         syscall SYS_clone
         cbz     x0, 1f
+        la      x10, pids
+        str     x0, [x10, x9, lsl #3]   // a failed fork stores -errno: shutdown skips it
         ret_fn
 1:      mov     x0, #PR_SET_PDEATHSIG   // die with the supervisor
         mov     x1, #SIGKILL
@@ -208,6 +246,12 @@ fn worker_main
         la      x3, recv_timeout
         mov     x4, #16
         syscall SYS_setsockopt
+        mov     x0, x20                 // and a client that stops reading cannot pin the worker
+        mov     x1, #SOL_SOCKET
+        mov     x2, #SO_SNDTIMEO
+        la      x3, recv_timeout
+        mov     x4, #16
+        syscall SYS_setsockopt
         mov     x0, x20
         mov     x1, #IPPROTO_TCP
         mov     x2, #TCP_NODELAY
@@ -229,6 +273,7 @@ fn serve_connection
         la      x20, reqbuf
         mov     x21, #0                 // bytes in the buffer
 .Lrequest:
+        mrs     x24, cntvct_el0         // the request deadline starts now
         mov     x22, #0                 // scan position for the blank line
 .Lscan:
         sub     x9, x21, #3
@@ -241,6 +286,8 @@ fn serve_connection
         add     x22, x22, #1
         b       .Lscan
 .Lread_head:
+        bl      past_deadline
+        cbnz    x0, .Ltimeout
         mov     x9, #REQ_BUF_SIZE
         cmp     x21, x9
         b.hs    .Ltoo_large
@@ -270,9 +317,22 @@ fn serve_connection
         b.hi    .Ltoo_large
         add     x12, x20, x22
         str     x12, [x9, #REQ_body]
+        cmp     x21, x23                // the body is still to come: answer Expect: 100-continue
+        b.hs    .Lbody
+        lit     x0, x1, "Expect"
+        bl      request_header
+        cbz     x0, .Lbody
+        lit     x2, x3, "100-continue"
+        bl      memieq
+        cbz     x0, .Lbody
+        mov     x0, x19
+        lit     x1, x2, "HTTP/1.1 100 Continue\r\n\r\n"
+        syscall SYS_write
 .Lbody:
         cmp     x21, x23
         b.hs    .Ldispatch
+        bl      past_deadline
+        cbnz    x0, .Ltimeout
         mov     x0, x19
         add     x1, x20, x21
         mov     x2, #REQ_BUF_SIZE
@@ -301,6 +361,10 @@ fn serve_connection
 .Ltoo_large:
         mov     x0, #413
         b       .Lerror
+.Ltimeout:
+        cbz     x21, .Lclose            // an idle keep-alive connection just goes
+        mov     x0, #408
+        b       .Lerror
 .Lbad:
 .Lerror:
         mov     x22, x0
@@ -324,3 +388,14 @@ fn serve_connection
         restore x21, x22
         restore x19, x20
         ret_fn
+
+// past_deadline(x24 = counter at the start of the request) -> x0 = 1 once REQUEST_TIMEOUT
+// seconds have passed. Reads the generic timer, no syscall. Keeps x1-x8.
+leaf past_deadline
+        mrs     x9, cntvct_el0
+        sub     x9, x9, x24
+        la      x10, deadline
+        ldr     x10, [x10]
+        cmp     x9, x10
+        cset    x0, hs
+        ret

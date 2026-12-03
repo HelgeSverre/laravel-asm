@@ -5,7 +5,49 @@
 
         .include "framework/include/laravel.inc"
 
+        .set ALLOW_MAX, 120
+
+        .bss
+allow_buf:      .skip 128
+
         .text
+
+// allow_add(x0 route, x1 len) -> x0 = len: append the route's method to allow_buf, ", "-separated
+fn allow_add
+        save    x19, x20
+        save    x21, x22
+        mov     x19, x0
+        mov     x20, x1
+        ldp     x21, x22, [x19, #RT_method]
+        add     x9, x20, x22
+        add     x9, x9, #8              // ", " and ", HEAD"
+        cmp     x9, #ALLOW_MAX
+        b.hi    9f
+        la      x9, allow_buf
+        cbz     x20, 1f
+        mov     w10, #','
+        strb    w10, [x9, x20]
+        add     x20, x20, #1
+        mov     w10, #' '
+        strb    w10, [x9, x20]
+        add     x20, x20, #1
+1:      add     x0, x9, x20
+        mov     x1, x21
+        mov     x2, x22
+        add     x20, x20, x22
+        bl      memcpy
+        ldrb    w9, [x21]               // GET also answers HEAD
+        cmp     w9, #'G'
+        b.ne    9f
+        la      x0, allow_buf
+        add     x0, x0, x20
+        lit     x1, x2, ", HEAD"
+        add     x20, x20, x2
+        bl      memcpy
+9:      mov     x0, x20
+        restore x21, x22
+        restore x19, x20
+        ret_fn
 
 // route_matches(x0 pattern, x1 plen, x2 path, x3 len) -> x0 = 1 on a match.
 // "{name}" captures one path segment into request params.
@@ -112,6 +154,7 @@ fn router_match
 1:      la      x19, __start_routes
         la      x20, __stop_routes
         mov     x26, #404
+        mov     x25, #0                 // bytes in allow_buf
 2:      cmp     x19, x20
         b.hs    8f
         ldr     x23, [x19, #RT_group]
@@ -136,9 +179,19 @@ fn router_match
         bl      route_method_matches
         cbnz    x0, 9f
         mov     x26, #405
+        mov     x0, x19
+        mov     x1, x25
+        bl      allow_add
+        mov     x25, x0
 7:      add     x19, x19, #RT_SIZE
         b       2b
-8:      mov     x0, #0
+8:      cmp     x26, #405               // a 405 says what the path does answer to
+        b.ne    81f
+        lit     x0, x1, "Allow"
+        la      x2, allow_buf
+        mov     x3, x25
+        bl      response_header
+81:     mov     x0, #0
         mov     x1, x26
         b       10f
 9:      mov     x0, x19

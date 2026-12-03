@@ -63,6 +63,13 @@ fn kernel_handle
         la      x9, pipe_idx
         str     xzr, [x9]
         bl      pipeline_next
+        la      x9, out_overflow        // a body cut off at 1 MiB is not a 200
+        ldr     x9, [x9]
+        cbz     x9, kernel_handle_done
+        lit     x0, x1, "The response is larger than the 1 MiB output buffer."
+        la      x9, abort_message
+        stp     x0, x1, [x9]
+        abort   507
 
         .global kernel_handle_done
 kernel_handle_done:

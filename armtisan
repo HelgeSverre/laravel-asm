@@ -16,9 +16,10 @@ ensure_image() {
 }
 
 dev() {
-    local tty=()
+    local tty=() cpus=()
     [ -t 0 ] && [ -t 1 ] && tty=(-it)
-    docker run --rm ${tty[@]+"${tty[@]}"} --platform linux/arm64 -v "$PWD":/app -w /app "$@"
+    [ -n "${DEV_CPUSET:-}" ] && cpus=(--cpuset-cpus "$DEV_CPUSET")   # keep off the benchmark's cores
+    docker run --rm ${tty[@]+"${tty[@]}"} ${cpus[@]+"${cpus[@]}"} --platform linux/arm64 -v "$PWD":/app -w /app "$@"
 }
 
 build() {

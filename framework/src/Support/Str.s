@@ -14,6 +14,8 @@
 out_buf:        .skip OUT_CAP
         .global out_len
 out_len:        .skip 8
+        .global out_overflow
+out_overflow:   .skip 8                 // set when a write did not fit
         .balign 16
 arena:          .skip ARENA_CAP
 arena_used:     .skip 8
@@ -338,9 +340,11 @@ fn arena_dup
 leaf out_reset
         la      x9, out_len
         str     xzr, [x9]
+        la      x9, out_overflow
+        str     xzr, [x9]
         ret
 
-// out_bytes(x0 src, x1 n). Silently truncates at 1 MiB.
+// out_bytes(x0 src, x1 n). Truncates at 1 MiB and raises out_overflow: the kernel turns that into a 507.
 leaf out_bytes
         la      x9, out_len
         ldr     x10, [x9]
@@ -348,7 +352,11 @@ leaf out_bytes
         sub     x13, x12, x10
         cmp     x1, x13
         csel    x2, x1, x13, ls
-        add     x11, x10, x2
+        b.ls    4f
+        la      x11, out_overflow
+        mov     x14, #1
+        str     x14, [x11]
+4:      add     x11, x10, x2
         str     x11, [x9]
         la      x9, out_buf
         add     x9, x9, x10
@@ -376,7 +384,11 @@ leaf out_char
         strb    w0, [x11, x10]
         add     x10, x10, #1
         str     x10, [x9]
-1:      ret
+        ret
+1:      la      x9, out_overflow
+        mov     x10, #1
+        str     x10, [x9]
+        ret
 
 // out_spaces(x0 n)
 fn out_spaces
@@ -712,12 +724,16 @@ fn out_iso8601
         bl      out_char
         mov     x0, x19
         bl      out_datetime
+        la      x9, out_overflow        // truncated: there is no space to swap
+        ldr     x9, [x9]
+        cbnz    x9, 1f
         la      x9, out_len             // swap the space for a T
         ldr     x10, [x9]
         sub     x10, x10, #9
         la      x11, out_buf
         mov     w12, #'T'
         strb    w12, [x11, x10]
+1:
         out     ".000000Z\""
         restore x19, x20
         ret_fn

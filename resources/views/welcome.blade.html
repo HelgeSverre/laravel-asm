@@ -7,7 +7,7 @@
 <div class="card">
 <dl class="record">
 <dt>Framework</dt><dd class="mono">Laravel v0.1.0 (AArch64)</dd>
-<dt>Users</dt><dd class="mono">{{ count($users) }}</dd>
+<dt>Users</dt><dd class="mono">{{ $userCount }}</dd>
 <dt>Server time</dt><dd class="mono">{{ now() }}</dd>
 <dt>Try</dt><dd><a href="{{ route('users.index') }}">/users</a> · <a href="/api/users">/api/users</a> · <a href="{{ route('dd') }}">/dd</a> · <a href="/missing">/missing</a></dd>
 </dl>

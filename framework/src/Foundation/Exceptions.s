@@ -284,21 +284,28 @@ fn render_error_html
         bl      status_text
         bl      out_html
         out     "</div></div>\n"
+        bl      app_debug               // production: the status, and a 4xx message, nothing else
+        mov     x20, x0
         la      x9, abort_message
         ldp     x0, x1, [x9]
         cbz     x0, 1f
+        cmp     x19, #500
+        ccmp    x20, #0, #0, hs         // a 5xx message only with APP_DEBUG
+        b.eq    1f
         out     "<div class=\"detail\">"
         la      x9, abort_message
         ldp     x0, x1, [x9]
         bl      out_html
         out     "</div>\n"
-1:      out     "<div class=\"exc\">"
+1:      cbz     x20, 2f
+        out     "<div class=\"exc\">"
         bl      render_summary_text
         out     " &middot; "
         mov     x0, x19
         bl      arm_exception
         bl      out_html
-        out     "</div>\n</div>\n</body>\n</html>\n"
+        out     "</div>\n"
+2:      out     "</div>\n</body>\n</html>\n"
         restore x19, x20
         ret_fn
 
@@ -308,10 +315,14 @@ fn render_error_json
         la      x9, exc_status
         ldr     x19, [x9]
         out     "{\"message\":"
-        la      x9, abort_message
+        bl      app_debug               // like Laravel: a 5xx says "Server Error" outside debug
+        cbnz    x0, 4f
+        cmp     x19, #500
+        b.hs    5f
+4:      la      x9, abort_message
         ldp     x0, x1, [x9]
         cbnz    x0, 1f
-        mov     x0, x19
+5:      mov     x0, x19
         bl      status_text
 1:      bl      out_json_str
         la      x9, abort_field

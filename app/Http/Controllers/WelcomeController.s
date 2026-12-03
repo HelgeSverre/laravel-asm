@@ -3,14 +3,12 @@
         .include "framework/include/laravel.inc"
         .include "app/Models/User.s"
 
-// GET /: return view('welcome', ['users' => User::all()]);
+// GET /: return view('welcome', ['userCount' => User::count()]);
 controller WelcomeController_index
         la      x0, User_model
-        bl      model_all
+        bl      model_count
         mov     x3, x0
-        mov     x4, x1
-        la      x5, User_model
-        mov     x2, #VT_COLLECTION
-        with    "users"
+        mov     x2, #VT_INT
+        with    "userCount"
         view    "welcome"
         ret_fn
