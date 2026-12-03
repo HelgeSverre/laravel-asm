@@ -183,7 +183,10 @@ fn RouteListCommand_handle
         ldr     x9, [x25, #RT_hname_len]
         add     x26, x26, x9
         add     x26, x26, #(2 + 11 + 1 + 1 + 3)
-        mov     x27, #WIDTH
+        ldr     x9, [x25, #RT_name_len]
+        cbnz    x9, 70f
+        sub     x26, x26, #3            // an unnamed route: the action alone, no " › "
+70:     mov     x27, #WIDTH
         subs    x27, x27, x26
         b.gt    71f
         mov     x27, #1
@@ -193,11 +196,12 @@ fn RouteListCommand_handle
         subs    x27, x27, #1
         b.ne    72b
         out     "\033[0m "
-        ldr     x0, [x25, #RT_name]
         ldr     x1, [x25, #RT_name_len]
+        cbz     x1, 73f
+        ldr     x0, [x25, #RT_name]
         bl      out_bytes
         out     " \033[90m›\033[0m "
-        ldr     x0, [x25, #RT_hname]
+73:     ldr     x0, [x25, #RT_hname]
         ldr     x1, [x25, #RT_hname_len]
         bl      out_action
         mov     w0, #'\n'

@@ -1,0 +1,7 @@
+GET http://laravel-rust:8000/up
+HTTP/1.1 200 OK
+content-type: text/html; charset=utf-8
+x-request-id: 8338637461046e81fbef2d4283833a41
+content-length: 212
+date: Thu, 03 Dec 2026 22:02:39 GMT
+

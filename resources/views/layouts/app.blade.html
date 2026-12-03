@@ -15,9 +15,10 @@ header,main,footer{max-width:960px;margin:0 auto;padding:0 24px}
 header{display:flex;align-items:center;justify-content:space-between;height:64px}
 .brand{font-weight:600;text-decoration:none;display:flex;gap:10px;align-items:center}
 .mark{font:600 12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;color:#fff;background:var(--red);border-radius:4px;padding:5px 6px}
-nav{display:flex;gap:4px}
-nav a{text-decoration:none;padding:6px 12px;border:1px solid transparent;border-radius:4px}
-nav a:hover{border-color:var(--line)}
+nav{display:flex;gap:4px;align-items:center}
+nav a,nav button.link{text-decoration:none;padding:6px 12px;border:1px solid transparent;border-radius:4px;color:inherit}
+nav a:hover,nav button.link:hover{border-color:var(--line)}
+nav .user{padding:6px 0 6px 12px;color:var(--muted)}
 main{padding-top:24px;padding-bottom:48px}
 h1{font-size:26px;font-weight:600;letter-spacing:-.01em;margin:0 0 20px}
 .status,.error{padding:10px 14px;border-radius:6px;margin:0 0 20px;border:1px solid}
@@ -37,8 +38,11 @@ button.link{border:0;background:none;color:var(--muted);padding:0;text-decoratio
 button.danger{background:none;color:var(--red);border-color:var(--red)}
 form.inline{margin:0}
 label{display:block;font-weight:500;margin:0 0 6px}
-input[type=text],input[type=email]{font:inherit;width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:var(--fg)}
+input[type=text],input[type=email],input[type=password]{font:inherit;width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:var(--fg)}
 .field{margin:0 0 18px}
+.narrow{max-width:440px}
+.actions{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.flush{margin:0}
 .field p{color:var(--red);margin:6px 0 0;font-size:13px}
 dl.record{display:grid;grid-template-columns:140px 1fr;gap:10px 16px;margin:0 0 24px}
 dl.record dt{color:var(--muted)}
@@ -54,6 +58,21 @@ footer{color:var(--muted);font-size:13px;padding-bottom:32px}
 <a href="{{ route('users.index') }}">Users</a>
 <a href="{{ route('users.create') }}">New user</a>
 <a href="/api/users">API</a>
+@auth
+<a href="{{ route('dashboard') }}">Dashboard</a>
+@if (auth()->user()->name)
+<span class="user">{{ auth()->user()->name }}</span>
+@else
+<span class="user">{{ auth()->user()->email }}</span>
+@endif
+<form class="inline" method="POST" action="{{ route('logout') }}">
+@csrf
+<button type="submit" class="link">Log out</button>
+</form>
+@else
+<a href="{{ route('login') }}">Log in</a>
+<a href="{{ route('register') }}">Register</a>
+@endauth
 </nav>
 </header>
 <main>

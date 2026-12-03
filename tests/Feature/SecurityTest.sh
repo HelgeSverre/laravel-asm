@@ -64,6 +64,9 @@ test_a_referer_with_control_characters_never_reaches_location() {
 patch_db() { # patch_db OFFSET 'printf bytes': overwrite users.db in place
     printf "$2" | dd of=storage/database/users.db bs=1 seek="$1" conv=notrunc status=none
 }
+record_size() { # record_size LAST_ID: the users table's record size, from the file
+    echo $(( $(stat -c %s storage/database/users.db) / $1 ))
+}
 
 # The two forged-record tests patch users.db at a record's byte offset: they are about the flat-file
 # driver's fixed-width layout, which a SQLite database does not have. SqliteTest checks what the
@@ -71,12 +74,17 @@ patch_db() { # patch_db OFFSET 'printf bytes': overwrite users.db in place
 test_a_record_forged_inside_a_field_is_unreachable() {
     [ "$DRIVER" = sqlite ] && { skip "patches users.db, a flat-file table"; return; }
     post /api/users -d 'name=Victim&email=victim@example.com'
-    local r id offset
+    local r id offset size odd inv
     r=$(grep -o '"id":[0-9]*' <<< "$BODY" | cut -d: -f2)
     post /api/users -d 'name=Filler&email=filler@example.com'
-    offset=$(( (r - 1) * 224 + 32 ))                    # User r's name field...
+    size=$(record_size $((r + 1)))
+    odd=$((size / 32))                                  # size = 32 * odd
+    [ $((odd % 2)) = 1 ] || { fail "a record size of $size needs another forging"; return; }
+    inv=$odd
+    for _ in 1 2 3 4 5; do inv=$(( inv * (2 - odd * inv) )); done   # odd⁻¹ mod 2^64, by Newton
+    offset=$(( (r - 1) * size + 32 ))                   # User r's name field...
     patch_db "$offset" '\001\000\000\000\000\000\000\000'   # ...now starts with flags = 1
-    id=$(( ( (offset / 32) * 411757680216731063 & ((1 << 59) - 1) ) + 1 ))   # (id - 1) * 224 wraps there
+    id=$(( ( (offset / 32) * inv & ((1 << 59) - 1) ) + 1 ))   # (id - 1) * size wraps there
     get "/api/users/$id"
     assert_status 404
     request DELETE "/api/users/$id"
@@ -88,7 +96,7 @@ test_a_slot_holding_another_id_is_not_found() {
     post /api/users -d 'name=Moved&email=moved@example.com'
     local r
     r=$(grep -o '"id":[0-9]*' <<< "$BODY" | cut -d: -f2)
-    patch_db $(( (r - 1) * 224 + 8 )) '\377\000\000\000\000\000\000\000'   # REC_id = 255
+    patch_db $(( (r - 1) * $(record_size "$r") + 8 )) '\377\000\000\000\000\000\000\000'   # REC_id = 255
     get "/api/users/$r"
     assert_status 404
 }

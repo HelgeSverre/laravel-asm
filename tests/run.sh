@@ -17,6 +17,7 @@ cat > "$WORK/.env" <<ENV
 APP_NAME=laravel-asm
 APP_ENV=testing
 APP_DEBUG=true
+BCRYPT_ROUNDS=4
 PORT=$PORT
 WORKERS=4
 ENV

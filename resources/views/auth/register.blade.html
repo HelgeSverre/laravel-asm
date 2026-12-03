@@ -1,0 +1,39 @@
+@extends('layouts.app')
+
+@section('title', 'Register')
+
+@section('content')
+<h1>Register</h1>
+<form method="POST" action="{{ route('register') }}" class="card narrow">
+@csrf
+<div class="field">
+<label for="name">Name</label>
+<input type="text" id="name" name="name" value="{{ old('name') }}" maxlength="64" autocomplete="name" required autofocus>
+@error('name')
+<p>{{ $message }}</p>
+@enderror
+</div>
+<div class="field">
+<label for="email">Email</label>
+<input type="email" id="email" name="email" value="{{ old('email') }}" maxlength="128" autocomplete="username" required>
+@error('email')
+<p>{{ $message }}</p>
+@enderror
+</div>
+<div class="field">
+<label for="password">Password</label>
+<input type="password" id="password" name="password" autocomplete="new-password" required>
+@error('password')
+<p>{{ $message }}</p>
+@enderror
+</div>
+<div class="field">
+<label for="password_confirmation">Confirm password</label>
+<input type="password" id="password_confirmation" name="password_confirmation" autocomplete="new-password" required>
+</div>
+<div class="actions">
+<a class="muted" href="{{ route('login') }}">Already registered?</a>
+<button type="submit">Register</button>
+</div>
+</form>
+@endsection

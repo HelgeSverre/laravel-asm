@@ -12,9 +12,6 @@
         .set COUNT_BUF, 0x10000
         .set READERS, 64                // models with a kept read fd; any beyond open per find
         .set ST_nlink, 20               // struct stat on arm64, a u32
-        .if MD_SIZE != 64
-        .error "model_reader indexes descriptors with lsr #6"
-        .endif
 
         .bss
         .balign 16
@@ -50,7 +47,8 @@ fn model_reader
         mov     x19, x0
         la      x9, __start_models
         sub     x9, x19, x9
-        lsr     x9, x9, #6              // MD_SIZE
+        mov     x10, #MD_SIZE
+        udiv    x9, x9, x10
         cmp     x9, #READERS
         b.hs    8f
         la      x20, readers
@@ -473,19 +471,25 @@ fn out_field
         restore x19, x20
         ret_fn
 
-// model_json(x0 desc, x1 record): return $user; -> {"id":1,"name":"...",...}
+// model_json(x0 desc, x1 record): return $user; -> {"id":1,"name":"...",...}. Fields marked
+// hidden are left out, as $hidden leaves them out of toArray() and toJson().
 fn model_json
         save    x19, x20
         save    x21, x22
+        save    x23, x24
         mov     x19, x1
         ldr     x20, [x0, #MD_fields]
         ldr     x21, [x0, #MD_nfields]
+        ldr     x23, [x0, #MD_hidden]
         mov     x22, #0
+        mov     x24, #0                 // attributes written so far
         mov     w0, #'{'
         bl      out_char
 1:      cmp     x22, x21
         b.hs    2f
-        cbz     x22, 11f
+        lsr     x9, x23, x22
+        tbnz    x9, #0, 12f
+        cbz     x24, 11f
         mov     w0, #','
         bl      out_char
 11:     ldp     x0, x1, [x20, #FD_name]
@@ -496,11 +500,13 @@ fn model_json
         mov     x1, x20
         mov     x2, #1
         bl      out_field
-        add     x20, x20, #FD_SIZE
+        add     x24, x24, #1
+12:     add     x20, x20, #FD_SIZE
         add     x22, x22, #1
         b       1b
 2:      mov     w0, #'}'
         bl      out_char
+        restore x23, x24
         restore x21, x22
         restore x19, x20
         ret_fn
@@ -573,7 +579,8 @@ fn validation_fail
         bl      fail_validation
 
 // validate_required(x0 field, x1 flen) -> x0, x1 = the input, trimmed. 'name' => 'required|string'
-// TrimStrings and ConvertEmptyStringsToNull are folded in: whitespace alone is missing.
+// TrimStrings and ConvertEmptyStringsToNull are folded in: whitespace alone is missing. As in
+// Laravel, TrimStrings leaves password fields alone (input_is_password).
 fn validate_required
         save    x19, x20
         save    x21, x22
@@ -581,8 +588,19 @@ fn validate_required
         mov     x20, x1
         bl      request_input
         cbz     x0, 8f
-        add     x1, x0, x1              // trim
-1:      cmp     x0, x1
+        mov     x21, x0
+        mov     x22, x1
+        mov     x0, x19
+        mov     x1, x20
+        bl      input_is_password
+        mov     x9, x0
+        mov     x0, x21
+        add     x1, x21, x22
+        cbz     x9, 1f
+        cmp     x1, x0                  // not trimmed, but "" is still missing
+        b.eq    8f
+        b       3f
+1:      cmp     x0, x1                  // trim
         b.hs    8f
         ldrb    w9, [x0]
         cmp     w9, #' '

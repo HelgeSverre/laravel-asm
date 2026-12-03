@@ -1,6 +1,6 @@
 # Benchmarks
 
-laravel-asm against Laravel Rust, Laravel Go and Laravel PHP on Octane + FrankenPHP: the same two endpoints, the same ten seeded users, one container per server with the same CPU and memory limits.
+laravel-asm against Laravel Rust, Laravel Go and Laravel PHP on Octane + FrankenPHP: the same two endpoints, the same ten seeded users, one container per server with the same CPU and memory limits. laravel-asm runs twice: `laravel-asm` with its default flat-file driver and `laravel-asm-sqlite`, the same image with `DB_CONNECTION=sqlite`, which reads a SQLite database as the other three do.
 
 | Endpoint | Expected response |
 | --- | --- |
