@@ -349,9 +349,14 @@ test_failed_jobs_can_be_forgotten_and_flushed() {
         ids+=("$USER_ID")
     done
     for i in "${ids[@]}"; do request DELETE "/api/users/$i"; done
-    artisan queue:work --stop-when-empty >/dev/null
+    uuids=()
+    for i in 1 2 3; do                                  # one at a time, to know the order they fail in
+        artisan queue:work --once >/dev/null
+        uuids=($(ls "$QDIR/failed" | grep -vxF -f <(printf '%s\n' "${uuids[@]}" x)) "${uuids[@]}")
+    done
     assert_equals 3 "$(count_files failed)"
-    uuids=($(ls "$QDIR/failed"))
+    out=$(artisan queue:failed | plain)
+    assert_equals "${uuids[*]}" "$(grep -oE '[0-9a-f-]{36}' <<< "$out" | paste -sd' ' -)"
     out=$(artisan queue:forget "${uuids[0]}" | plain)
     assert_contains "$out" 'INFO  Failed job deleted successfully.'
     out=$(artisan queue:forget "${uuids[0]}" 2>&1 | plain)
@@ -369,6 +374,31 @@ test_failed_jobs_can_be_forgotten_and_flushed() {
     assert_contains "$out" 'INFO  All failed jobs deleted successfully.'
     assert_equals 0 "$(count_files failed)"
     assert_contains "$(artisan queue:failed | plain)" 'No failed jobs found.'
+}
+
+test_queue_retry_takes_ids_or_a_queue() {
+    fresh_queue
+    local gone out
+    create_user 'Rory+Retry' 'rory%40example.com'
+    gone=$USER_ID
+    artisan queue:clear >/dev/null
+    artisan mail:welcome "$gone" --queue=emails >/dev/null
+    artisan mail:welcome "$gone" --queue=emails >/dev/null
+    artisan mail:welcome "$gone" --queue=sms >/dev/null
+    artisan mail:welcome "$gone" >/dev/null
+    request DELETE "/api/users/$gone"
+    artisan queue:work --queue=emails,sms,default --stop-when-empty >/dev/null
+    assert_equals 4 "$(count_files failed)"
+    out=$(artisan queue:retry --queue=emails | plain)
+    assert_equals 2 "$(grep -c ' DONE$' <<< "$out")"
+    assert_equals 2 "$(find "$QDIR/jobs" -name '*.emails' | wc -l | tr -d ' ')"
+    assert_equals 2 "$(count_files failed)"
+    out=$(artisan queue:retry $(ls "$QDIR/failed") | plain)
+    assert_equals 2 "$(grep -c ' DONE$' <<< "$out")"
+    assert_equals 0 "$(count_files failed)"
+    assert_equals 4 "$(count_files jobs)"
+    out=$(artisan queue:retry all | plain)
+    assert_contains "$out" 'INFO  No retryable jobs found.'
 }
 
 test_queue_clear_deletes_the_waiting_jobs_of_one_queue() {

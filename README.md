@@ -698,6 +698,199 @@ The driver lives in `framework/src/Database/SQLite/`: `Pager.s` handles the file
 
 ---
 
+## Queues
+
+Some work does not need to happen while the user waits for a response, such as sending an email. A queued job is stored when it is dispatched and run later by a worker, a separate `queue:work` process.
+
+The application includes one job. `App\Jobs\SendWelcomeEmail` is dispatched when a user is created, through the web form or the API, and writes the welcome email to `storage/logs/mail.log`. The request only stores the job, so its response does not wait for the email.
+
+### Configuration
+
+| Variable            | Default | Description                                                                                                                       |
+| ------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `QUEUE_CONNECTION`  | `file`  | `file` stores jobs in `storage/framework/queue/`. `sync` runs each job immediately, in the request or command that dispatched it. Any other value is an error: `No connector for [redis].` |
+| `QUEUE_RETRY_AFTER` | `90`    | Seconds after which a job reserved by a worker that has stopped is put back on its queue. Set it higher than your longest job takes. `0` turns it off. |
+
+Both come from the environment or from `.env`. The `file` connection keeps each job in a file of its own, 2 KiB in size:
+
+```
+storage/framework/queue/
+├── jobs/        # waiting and delayed jobs
+├── reserved/    # jobs that a worker is running
+└── failed/      # failed jobs, named by their UUID
+```
+
+The name of a waiting job's file begins with the time it becomes available and its place in the queue, so a worker chooses the next job from the directory listing without opening a file. Dispatching writes the job to a hidden temporary file and renames it into `jobs/`, so a worker never reads half a job. A worker reserves a job by renaming it into `reserved/`. A rename is atomic: when several workers try to reserve the same job, exactly one of them succeeds.
+
+### Creating Jobs
+
+```bash
+./armtisan make:job ProcessPodcast
+```
+
+This writes `app/Jobs/ProcessPodcast.s`:
+
+```asm
+        .include "framework/include/laravel.inc"
+
+        job     ProcessPodcast
+
+// handle(x0 payload, x1 length, x2 attempts)
+fn ProcessPodcast_handle
+        ret_fn
+```
+
+The `job` macro registers the class `App\Jobs\ProcessPodcast` and its handler, `ProcessPodcast_handle`. Laravel serializes a job's properties into its payload; here the payload is whatever bytes you dispatch, up to 1 KiB. The handler receives them in `x0` and `x1`, and the attempt number, starting at 1, in `x2`. To pass a model, pass its id: `SendWelcomeEmail` receives the user's id as text, converts it with `dec_to_u64` and loads the user with `find_or_fail User`.
+
+A job may set its own number of tries and its backoff in seconds. Like the `$tries` and `$backoff` properties of a Laravel job, they take precedence over the worker's `--tries` and `--backoff`:
+
+```asm
+        job     ProcessPodcast, tries=5, backoff=10
+```
+
+### Dispatching Jobs
+
+Put the payload in `x0` and `x1`, then `dispatch` the job. This works the same in a controller and in a console command:
+
+```asm
+        bl      StoreUserRequest_create // x0 = the new user's id
+        bl      u64_to_str              // x0, x1 = the id as text
+        dispatch SendWelcomeEmail       // SendWelcomeEmail::dispatch($user->id)
+```
+
+| Laravel                                                   | Laravel for AArch64                       |
+| --------------------------------------------------------- | ----------------------------------------- |
+| `SendWelcomeEmail::dispatch($payload)`                    | `dispatch SendWelcomeEmail`               |
+| `SendWelcomeEmail::dispatch($payload)->onQueue('emails')` | `dispatch SendWelcomeEmail, queue=emails` |
+| `SendWelcomeEmail::dispatch($payload)->delay(60)`         | `dispatch SendWelcomeEmail, delay=60`     |
+
+When the queue or the delay is only known at run time, call `queue_dispatch` directly. `x0` and `x1` hold the payload, `x2` the job (`SendWelcomeEmail_job`), `x3` and `x4` the queue name (`x3 = 0` for `default`) and `x5` the delay in seconds. It returns the job's UUID in `x0`, 36 bytes long, or `0` when the `sync` connection has already run the job. The `mail:welcome` command in `app/Console/Commands/WelcomeMailCommand.s` works this way:
+
+```bash
+./armtisan mail:welcome 1 --queue=emails --delay=60
+```
+
+It reads its options with `option_value`, which returns the value of `--queue=emails` in `x0` and `x1`, and `option_number`, which parses a whole number and returns a default when the option is absent.
+
+Queue names are 1 to 32 letters, digits, dots, dashes, colons or underscores. Dispatching to any other name, or a payload larger than 1 KiB, is a `500`.
+
+### Running the Queue Worker
+
+```bash
+./armtisan queue:work
+```
+
+```
+   INFO  Processing jobs from the [default] queue.
+
+  2026-12-03 22:14:23 App\Jobs\SendWelcomeEmail ...................... RUNNING
+  2026-12-03 22:14:23 App\Jobs\SendWelcomeEmail .................. 0.02ms DONE
+```
+
+| Option                              | Default   | Description                                                                                                  |
+| ----------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------ |
+| `--queue=high,default`              | `default` | The queues to work, in order of priority. A job waiting on `high` is always taken before one on `default`. Within a queue, jobs run in the order they were dispatched, and a job that is retried goes to the back. |
+| `--once`                            |           | Run one job, then exit. If no job is waiting, wait up to `--sleep` seconds for one.                          |
+| `--stop-when-empty`                 |           | Exit when no job is available. Delayed jobs that are not yet due do not count.                               |
+| `--max-jobs=N`                      | `0`       | Exit after running `N` jobs. `0` means no limit.                                                             |
+| `--tries=N`                         | `1`       | How many times a job is attempted before it fails. `0` means no limit.                                       |
+| `--backoff=N`, `--backoff=1,5,10`   | `0`       | Seconds to wait before retrying a failed job. With a list, the first retry waits the first value, the second retry the second, and every retry after that the last. |
+| `--sleep=N`                         | `3`       | How often, in seconds, an idle worker checks the queue without being woken.                                  |
+
+An idle worker waits on `inotify` for changes to `jobs/`, so a job starts as soon as it is dispatched. The worker also wakes when a delayed job becomes due, and every `--sleep` seconds to put back jobs that a stopped worker left reserved. Where `inotify` is not available, the worker checks the queue every `--sleep` seconds.
+
+A worker runs one job at a time. Start more workers to run more jobs at once; any number of them can share the same queues.
+
+#### Stopping Workers
+
+On `SIGTERM` or `SIGQUIT`, a worker lets the running job finish, then exits with status 0 without taking another job. This is how a process monitor or a deployment should stop a worker. `Ctrl+C` (`SIGINT`) stops it immediately.
+
+If a worker is killed in the middle of a job, the job stays in `reserved/`. Once `QUEUE_RETRY_AFTER` seconds have passed since it was reserved, the next worker puts it back at the end of its queue. The interrupted attempt counts: if it was the job's last try, the job fails with `App\Jobs\SendWelcomeEmail has been attempted too many times.`
+
+With the production image, run workers next to the server on the same storage volume. `docker stop` sends `SIGTERM`, so a worker finishes its job before its container stops, provided the job takes less than the stop timeout (10 seconds by default):
+
+```bash
+docker run -d -v laravel-asm-storage:/app/storage laravel-asm queue:work --tries=3 --backoff=10
+```
+
+### Failed Jobs
+
+A job fails when its handler executes `udf`, as `find_or_fail` and `abort` do, or when it faults, for example on a bad load. The worker catches the failure the way the HTTP kernel catches a failing request: the signal handler restores the stack pointer that the worker saved before it called the job, and lands back in the worker, which carries on with the next job. The failed job is released back onto its queue after its backoff or, after its last try, moved to `failed/`:
+
+```
+  2026-12-03 22:14:23 App\Jobs\SendWelcomeEmail ...................... RUNNING
+  2026-12-03 22:14:23 App\Jobs\SendWelcomeEmail .................. 0.03ms FAIL
+    udf #500 at mail_send+0x104: Failed to write storage/logs/mail.log.
+```
+
+`FAIL` is yellow when the job will be tried again and red when it has failed for good. The line under it is the exception, which is stored with the failed job.
+
+| Command                                     | Description                                                                      |
+| ------------------------------------------- | -------------------------------------------------------------------------------- |
+| `./armtisan queue:failed`                   | List the failed jobs, most recent first                                          |
+| `./armtisan queue:retry {id} [{id} ...]`    | Push failed jobs back onto their queues, with their attempts reset               |
+| `./armtisan queue:retry all`                | Retry every failed job                                                           |
+| `./armtisan queue:retry --queue=emails`     | Retry the failed jobs from one queue                                             |
+| `./armtisan queue:forget {id}`              | Delete a failed job                                                              |
+| `./armtisan queue:flush [--hours=N]`        | Delete every failed job, or those that failed more than `N` hours ago            |
+| `./armtisan queue:clear [--queue=name]`     | Delete the waiting and delayed jobs on a queue, `default` unless given. Reserved jobs are not affected. |
+
+```bash
+./armtisan queue:failed
+```
+
+```
+  2026-12-03 22:14:29 0c7d670c-1984-4b48-bd3c-37e58c461447 . file@default App\Jobs\SendWelcomeEmail
+```
+
+As in Laravel's `failed_jobs` table, a failed job is identified by its UUID.
+
+### The Sync Connection
+
+With `QUEUE_CONNECTION=sync`, `dispatch` calls the job's handler immediately, with an attempt number of 1, and returns when it is done. Nothing is stored and no worker is needed. A failure in the job is not caught: it fails the request or command that dispatched it. This is useful in development and in tests.
+
+### Mail
+
+`SendWelcomeEmail` uses the log mailer, Laravel's `MAIL_MAILER=log`: the message is appended to `storage/logs/mail.log` as a log entry instead of being delivered.
+
+```asm
+        bl      mail_begin              // the log entry's date and level
+        bl      mail_from               // From: MAIL_FROM_NAME <MAIL_FROM_ADDRESS>
+        out     "To: "
+        ...                             // the other headers, a blank line, the body
+        bl      mail_send               // append it to storage/logs/mail.log
+```
+
+```
+[2026-12-03 22:14:23] local.DEBUG: From: laravel-asm <hello@example.com>
+To: Sophie Wilson <sophie@example.com>
+Subject: Welcome to laravel-asm
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+Hello Sophie Wilson,
+
+Welcome to laravel-asm. Your account is ready.
+```
+
+`MAIL_FROM_ADDRESS` defaults to `hello@example.com` and `MAIL_FROM_NAME` to `APP_NAME`. Write header values with `out_header_value`, which replaces control characters with spaces, so that a value such as a user's name cannot add a header of its own. The message is built in the output buffer and appended with a single `write`, so the mail of concurrent workers is never interleaved. If the log cannot be written, `mail_send` aborts with a `500`.
+
+### Testing Queues
+
+`tests/Feature/QueueTest.sh` runs real workers against the running application. Among other things, it checks that four workers sharing 200 jobs run each job exactly once, that a worker sent `SIGTERM` in the middle of a job finishes the job before it exits, that a worker waiting on `inotify` starts a new job within a second of its dispatch, and that a job which faults on a real `SIGSEGV` fails without stopping its worker.
+
+### Limitations
+
+- `file` and `sync` are the only connections. There is no `database`, `redis`, `sqs` or `beanstalkd` connection.
+- There is no `--timeout`. A job that never returns holds its worker, and once `QUEUE_RETRY_AFTER` has passed, another worker runs the job again.
+- A job cannot call `release()` or `fail()` on itself. It fails by executing `udf`, and its tries and backoff decide what happens next.
+- Job chains, batches, unique jobs, job middleware, rate limiting and queue events are not supported.
+- `queue:listen`, `queue:restart`, `queue:monitor` and `queue:prune-failed` are not available, and `queue:work` does not take `--memory`, `--rest` or `--name`.
+- `queue:clear` does not ask for confirmation in production.
+- Payloads are limited to 1 KiB and are not serialized for you: pass ids, not records.
+
+---
+
 ## Armtisan Console
 
 `./armtisan` is a Bash script on your machine. It runs `build/armtisan`, the real binary, inside the `linux/arm64` dev container, and handles the few commands that need your machine itself (`build`, `serve`, `test`, `benchmark` and `make:*`).
@@ -900,9 +1093,9 @@ Laravel for AArch64 is in **early development**.
 | `armtisan lint`                            | ✅ Shipped             |
 | `epoll` event loop                         | ✅ Shipped             |
 | SQLite driver                              | ✅ Shipped             |
+| Queues                                     | ✅ Shipped             |
 | Branch Target Identification route guards  | 🗓️ Planned             |
 | Authentication                             | 🗓️ Planned             |
-| Queues                                     | 🗓️ Planned             |
 | Laravel Cloud deployment                   | 💭 Under consideration |
 | x86-64 support                             | 🚫 Not planned         |
 
