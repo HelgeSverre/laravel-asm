@@ -352,6 +352,9 @@ test_sqlite_a_missing_database_or_table_is_a_500() {
     assert_status 500
     assert_see 'no such table: users. Did you run `armtisan migrate`?'
     sq_stop
+    local out
+    out=$(DB_CONNECTION=sqlite DB_DATABASE="$WORK/no/such/dir.sqlite" "$BIN" db:seed 2>&1)
+    assert_contains "$out" "ERROR  Database file at path [$WORK/no/such/dir.sqlite] does not exist."
 }
 
 test_sqlite_what_the_driver_refuses_it_refuses_out_loud() {
