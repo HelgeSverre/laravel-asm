@@ -68,3 +68,21 @@ test_deleting_is_soft_and_then_404() {
     get "/api/users/$id"
     assert_status 404
 }
+
+test_a_worker_never_reads_a_table_that_migrate_fresh_dropped() {
+    # find() keeps the table open between requests; migrate:fresh replaces the file underneath it
+    local dir
+    dir=$(mktemp -d)
+    mkdir -p "$dir/storage/database" "$dir/storage/framework/sessions" "$dir/storage/logs"
+    pushd "$dir" > /dev/null || return
+    "$BIN" migrate:fresh --seed > /dev/null 2>&1
+    serve_also 8084 WORKERS=1
+    user_status() { curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8084/api/users/$1"; }
+    [ "$(user_status 1)" = 200 ] || fail "seeded user 1 was not found"
+    "$BIN" migrate:fresh > /dev/null 2>&1
+    [ "$(user_status 1)" = 404 ] || fail "user 1 was still served after migrate:fresh"
+    "$BIN" migrate:fresh --seed > /dev/null 2>&1
+    [ "$(user_status 1)" = 200 ] || fail "user 1 was not found after reseeding"
+    stop_also
+    popd > /dev/null || return
+}
