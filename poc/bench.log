@@ -1,0 +1,22 @@
+=== asm prefork x4 c=4
+    Latency     9.34us   17.66us   1.03ms   95.64%
+Requests/sec: 452256.21
+=== asm prefork x64 c=64
+    Latency   145.04us  482.81us  20.10ms   98.30%
+Requests/sec: 346230.02
+asm RSS kB per worker:
+   12 
+=== axum 0.8 (tokio x4) c=4
+    Latency    26.81us   64.91us   4.03ms   98.13%
+Requests/sec: 178018.54
+=== axum 0.8 (tokio x4) c=64
+    Latency   262.40us  192.98us   4.63ms   84.42%
+Requests/sec: 256565.67
+axum RSS kB:
+  984
+=== nginx x4 return 200 c=4
+    Latency    16.84us   28.18us   2.30ms   98.41%
+Requests/sec: 238451.23
+=== nginx x4 return 200 c=64
+    Latency   447.11us    1.56ms  24.48ms   94.42%
+Requests/sec: 506976.56

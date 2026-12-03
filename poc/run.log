@@ -1,0 +1,13 @@
+3816 /tmp/server
+1832 /tmp/server.stripped
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 00054
+Server: laravel-asm
+
+{"message":"Hello, Artisan","framework":"laravel-asm"}
+GET /nope -> 404
+200 new_conns=1
+{"message":"Hello, Artisan","framework":"laravel-asm"}200 new_conns=0
+<h1>Assembly for Artisans</h1>
+200 new_conns=0

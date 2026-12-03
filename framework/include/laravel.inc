@@ -1,0 +1,528 @@
+// framework/include/laravel.inc
+//
+// vendor/autoload.php. The service container, the facades and the helpers: all of them macros.
+// Every file in the application includes this once. Nothing here emits code unless used.
+
+        .ifndef LARAVEL_INC
+        .set    LARAVEL_INC, 1
+        .arch   armv8.5-a               // PAC and BTI hints. On CPUs without them they are NOPs.
+
+// ---------------------------------------------------------------------------------------------
+// Syscalls (Linux arm64, asm-generic numbering: svc #0, number in x8, -errno in x0)
+// ---------------------------------------------------------------------------------------------
+        .set SYS_flock, 32
+        .set SYS_mkdirat, 34
+        .set SYS_ftruncate, 46
+        .set SYS_openat, 56
+        .set SYS_close, 57
+        .set SYS_read, 63
+        .set SYS_write, 64
+        .set SYS_writev, 66
+        .set SYS_pread64, 67
+        .set SYS_pwrite64, 68
+        .set SYS_fstat, 80
+        .set SYS_exit, 93
+        .set SYS_exit_group, 94
+        .set SYS_clock_gettime, 113
+        .set SYS_sched_getaffinity, 123
+        .set SYS_kill, 129
+        .set SYS_rt_sigaction, 134
+        .set SYS_uname, 160
+        .set SYS_prctl, 167
+        .set SYS_getpid, 172
+        .set SYS_socket, 198
+        .set SYS_bind, 200
+        .set SYS_listen, 201
+        .set SYS_setsockopt, 208
+        .set SYS_clone, 220
+        .set SYS_accept4, 242
+        .set SYS_wait4, 260
+        .set SYS_getrandom, 278
+
+        .set AT_FDCWD, -100
+        .set O_RDONLY, 0
+        .set O_WRONLY, 1
+        .set O_RDWR, 2
+        .set O_CREAT, 0100
+        .set O_TRUNC, 01000
+        .set O_APPEND, 02000
+        .set O_CLOEXEC, 02000000
+        .set LOCK_SH, 1
+        .set LOCK_EX, 2
+        .set LOCK_UN, 8
+        .set EINTR, 4
+        .set EAGAIN, 11
+
+        .set AF_INET, 2
+        .set AF_INET6, 10
+        .set SOCK_STREAM, 1
+        .set SOL_SOCKET, 1
+        .set SO_REUSEADDR, 2
+        .set SO_RCVTIMEO, 20
+        .set IPPROTO_TCP, 6
+        .set TCP_NODELAY, 1
+        .set IPPROTO_IPV6, 41
+        .set IPV6_V6ONLY, 26
+
+        .set SIGINT, 2
+        .set SIGILL, 4
+        .set SIGTRAP, 5
+        .set SIGBUS, 7
+        .set SIGFPE, 8
+        .set SIGKILL, 9
+        .set SIGSEGV, 11
+        .set SIGPIPE, 13
+        .set SIGTERM, 15
+        .set SIGCHLD, 17
+        .set SA_SIGINFO, 4
+        .set SA_NODEFER, 0x40000000
+        .set SIG_DFL, 0
+        .set SIG_IGN, 1
+        .set PR_SET_PDEATHSIG, 1
+
+// ---------------------------------------------------------------------------------------------
+// Struct layouts. Laravel has classes; we have offsets.
+// ---------------------------------------------------------------------------------------------
+
+// The request (one per worker; a worker serves one request at a time)
+        .set REQ_method, 0
+        .set REQ_method_len, 8
+        .set REQ_path, 16
+        .set REQ_path_len, 24
+        .set REQ_query, 32
+        .set REQ_query_len, 40
+        .set REQ_version, 48            // 0 = HTTP/1.0, 1 = HTTP/1.1
+        .set REQ_keepalive, 56
+        .set REQ_body, 64
+        .set REQ_body_len, 72
+        .set REQ_nheaders, 80
+        .set REQ_nparams, 88
+        .set REQ_route, 96
+        .set REQ_start_ns, 104
+        .set REQ_fd, 112
+        .set REQ_head, 120              // 1 for HEAD requests
+        .set REQ_headers, 128           // 32 x {name, name_len, value, value_len}
+        .set REQ_MAX_HEADERS, 32
+        .set REQ_params, 1152           // 8 x {name, name_len, value, value_len}
+        .set REQ_MAX_PARAMS, 8
+        .set REQ_SIZE, 1408
+
+// The response
+        .set RES_status, 0
+        .set RES_ctype, 8
+        .set RES_ctype_len, 16
+        .set RES_hdr_len, 24
+
+// A route: 96 bytes in section `routes`
+        .set RT_method, 0
+        .set RT_method_len, 8
+        .set RT_path, 16
+        .set RT_path_len, 24
+        .set RT_handler, 32
+        .set RT_mw, 40
+        .set RT_group, 48
+        .set RT_name, 56
+        .set RT_name_len, 64
+        .set RT_hname, 72
+        .set RT_hname_len, 80
+        .set RT_SIZE, 96
+
+// A middleware group
+        .set GR_prefix, 0
+        .set GR_prefix_len, 8
+        .set GR_mw, 16
+        .set GR_name, 24
+        .set GR_name_len, 32
+
+// A console command: 40 bytes in section `commands`
+        .set CMD_name, 0
+        .set CMD_name_len, 8
+        .set CMD_handler, 16
+        .set CMD_desc, 24
+        .set CMD_desc_len, 32
+        .set CMD_SIZE, 40
+
+// A model descriptor: 64 bytes in section `models`
+        .set MD_name, 0
+        .set MD_name_len, 8
+        .set MD_table, 16
+        .set MD_table_len, 24
+        .set MD_path, 32                // NUL-terminated, for openat
+        .set MD_size, 40                // record size in bytes
+        .set MD_nfields, 48
+        .set MD_fields, 56
+        .set MD_SIZE, 64
+
+// A model field: 40 bytes
+        .set FD_name, 0
+        .set FD_name_len, 8
+        .set FD_offset, 16
+        .set FD_size, 24
+        .set FD_type, 32
+        .set FD_SIZE, 40
+        .set FT_INT, 1
+        .set FT_STRING, 2
+        .set FT_TIMESTAMP, 3
+
+// Every record starts with this header
+        .set REC_flags, 0               // 1 = exists. Deleting clears it. All deletes are soft.
+        .set REC_id, 8
+        .set REC_created_at, 16
+        .set REC_updated_at, 24
+        .set REC_HEADER, 32
+
+// A view registered in section `views`: 32 bytes
+        .set VW_name, 0
+        .set VW_name_len, 8
+        .set VW_src, 16
+        .set VW_src_len, 24
+        .set VW_SIZE, 32
+
+// View data types (view_share x2)
+        .set VT_STRING, 1               // x3 = ptr, x4 = len
+        .set VT_INT, 2                  // x3 = value
+        .set VT_RECORD, 3               // x3 = record, x4 = model descriptor
+        .set VT_COLLECTION, 4           // x3 = first record, x4 = count, x5 = model descriptor
+
+// ---------------------------------------------------------------------------------------------
+// The helpers
+// ---------------------------------------------------------------------------------------------
+
+        .macro  syscall nr
+        mov     x8, #\nr
+        svc     #0
+        .endm
+
+// la x0, symbol: load the address of a symbol (±4 GiB, no literal pool)
+        .macro  la reg, sym
+        adrp    \reg, \sym
+        add     \reg, \reg, :lo12:\sym
+        .endm
+
+// fn name: a public function. paciasp signs the return address; on CPUs with pointer
+// authentication, a corrupted return address faults instead of returning. The frame record
+// (x29, x30) chains every call: middleware is an onion because the stack is one.
+        .macro  fn name
+        .text
+        .balign 4
+        .global \name
+        .type   \name, %function
+\name:
+        paciasp
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        .endm
+
+// ret_fn: return $response;
+        .macro  ret_fn
+        ldp     x29, x30, [sp], #16
+        autiasp
+        ret
+        .endm
+
+// leaf name: a function that calls nothing and keeps x30 in place
+        .macro  leaf name
+        .text
+        .balign 4
+        .global \name
+        .type   \name, %function
+\name:
+        bti     c
+        .endm
+
+        .macro  save r1, r2
+        stp     \r1, \r2, [sp, #-16]!
+        .endm
+
+        .macro  restore r1, r2
+        ldp     \r1, \r2, [sp], #16
+        .endm
+
+// lit x0, x1, "text": a string literal as (pointer, length)
+        .macro  lit ptr, len, text
+        .pushsection .rodata.lit, "a"
+.Llit\@:
+        .ascii  "\text"
+.Llite\@:
+        .popsection
+        adrp    \ptr, .Llit\@
+        add     \ptr, \ptr, :lo12:.Llit\@
+        mov     \len, #(.Llite\@ - .Llit\@)
+        .endm
+
+// out "text": echo into the response body (or stdout, for console commands)
+        .macro  out text
+        lit     x0, x1, "\text"
+        bl      out_bytes
+        .endm
+
+// abort 404: an undefined instruction whose immediate is the status code.
+// The SIGILL handler reads the immediate back out of the faulting instruction.
+        .macro  abort code
+        udf     #\code
+        .endm
+
+// dd: dump and die. A breakpoint; the SIGTRAP handler dumps the register file.
+        .macro  dd
+        brk     #0xdd
+        .endm
+
+// next: return $next($request);
+        .macro  next
+        bl      pipeline_next
+        .endm
+
+// ---------------------------------------------------------------------------------------------
+// Routing
+// ---------------------------------------------------------------------------------------------
+
+// group web: routes declared after this belong to middleware group `web`
+        .macro  __route_group
+        .quad   group_none
+        .endm
+        .macro  group name
+        .purgem __route_group
+        .macro  __route_group
+        .quad   group_\name
+        .endm
+        .endm
+
+// route GET, "/users/{user}", UserController_show, users.show, middleware...
+        .macro  route method, path, handler, name, middleware:vararg
+        .pushsection .rodata.routes, "a"
+.Lrm\@: .ascii  "\method"
+.Lrme\@:
+.Lrp\@: .ascii  "\path"
+.Lrpe\@:
+.Lrn\@: .ascii  "\name"
+.Lrne\@:
+.Lrh\@: .ascii  "\handler"
+.Lrhe\@:
+        .balign 8
+.Lrw\@:
+        .irp    mw, \middleware
+        .ifnb   \mw
+        .quad   \mw
+        .endif
+        .endr
+        .quad   0
+        .popsection
+        .pushsection routes, "a"
+        .balign 8
+        .quad   .Lrm\@, .Lrme\@ - .Lrm\@
+        .quad   .Lrp\@, .Lrpe\@ - .Lrp\@
+        .quad   \handler, .Lrw\@
+        __route_group
+        .quad   .Lrn\@, .Lrne\@ - .Lrn\@
+        .quad   .Lrh\@, .Lrhe\@ - .Lrh\@
+        .quad   0
+        .popsection
+        .endm
+
+        .macro  get path, handler, name, middleware:vararg
+        route   GET, "\path", \handler, \name, \middleware
+        .endm
+        .macro  post path, handler, name, middleware:vararg
+        route   POST, "\path", \handler, \name, \middleware
+        .endm
+        .macro  put path, handler, name, middleware:vararg
+        route   PUT, "\path", \handler, \name, \middleware
+        .endm
+        .macro  patch path, handler, name, middleware:vararg
+        route   PATCH, "\path", \handler, \name, \middleware
+        .endm
+        .macro  delete path, handler, name, middleware:vararg
+        route   DELETE, "\path", \handler, \name, \middleware
+        .endm
+
+// middleware_group web, "", StartSession, VerifyCsrfToken
+        .macro  middleware_group name, prefix, middleware:vararg
+        .pushsection .rodata.groups, "a"
+.Lgp\@: .ascii  "\prefix"
+.Lgpe\@:
+.Lgn\@: .ascii  "\name"
+.Lgne\@:
+        .balign 8
+.Lgw\@:
+        .irp    mw, \middleware
+        .ifnb   \mw
+        .quad   \mw
+        .endif
+        .endr
+        .quad   0
+        .balign 8
+        .global group_\name
+group_\name:
+        .quad   .Lgp\@, .Lgpe\@ - .Lgp\@, .Lgw\@, .Lgn\@, .Lgne\@ - .Lgn\@
+        .popsection
+        .endm
+
+// global_middleware PoweredBy, ...: runs on every request, before the group
+        .macro  global_middleware middleware:vararg
+        .pushsection .rodata.groups, "a"
+        .balign 8
+        .global kernel_middleware
+kernel_middleware:
+        .irp    mw, \middleware
+        .ifnb   \mw
+        .quad   \mw
+        .endif
+        .endr
+        .quad   0
+        .popsection
+        .endm
+
+        .macro  middleware name
+        fn      \name
+        .endm
+
+        .macro  controller name
+        fn      \name
+        .endm
+
+// ---------------------------------------------------------------------------------------------
+// Console
+// ---------------------------------------------------------------------------------------------
+
+// command "route:list", RouteListCommand_handle, "List all registered routes"
+        .macro  command name, handler, description
+        .pushsection .rodata.commands, "a"
+.Lcn\@: .ascii  "\name"
+.Lcne\@:
+.Lcd\@: .ascii  "\description"
+.Lcde\@:
+        .popsection
+        .pushsection commands, "a"
+        .balign 8
+        .quad   .Lcn\@, .Lcne\@ - .Lcn\@, \handler, .Lcd\@, .Lcde\@ - .Lcd\@
+        .popsection
+        .endm
+
+// ---------------------------------------------------------------------------------------------
+// Responses and requests
+// ---------------------------------------------------------------------------------------------
+
+        .macro  status code
+        mov     x0, #\code
+        bl      response_status
+        .endm
+
+// header "X-Powered-By", "AArch64"
+        .macro  header name, value
+        lit     x0, x1, "\name"
+        lit     x2, x3, "\value"
+        bl      response_header
+        .endm
+
+// redirect "/users"
+        .macro  redirect to
+        lit     x0, x1, "\to"
+        bl      response_redirect
+        .endm
+
+// redirect_route users.show, x2=param ptr, x3=param len (x2 = 0 for none)
+        .macro  redirect_route name
+        lit     x0, x1, "\name"
+        bl      route_url
+        bl      response_redirect
+        .endm
+
+// view "users.index": render resources/views/users/index.blade.html into the response
+        .macro  view name
+        lit     x0, x1, "\name"
+        bl      view_render
+        .endm
+
+// with "user": share x2 = type, x3..x5 = value with the view
+        .macro  with name
+        lit     x0, x1, "\name"
+        bl      view_share
+        .endm
+
+// input "email": x0, x1 = $request->input('email'), URL-decoded. x0 = 0 when missing.
+        .macro  input name
+        lit     x0, x1, "\name"
+        bl      request_input
+        .endm
+
+// param "user": x0, x1 = the {user} route parameter, URL-decoded
+        .macro  param name
+        lit     x0, x1, "\name"
+        bl      route_param
+        .endm
+
+// flash "status", x2 = ptr, x3 = len: session()->flash('status', ...)
+        .macro  flash key
+        lit     x0, x1, "\key"
+        bl      session_flash
+        .endm
+
+// ---------------------------------------------------------------------------------------------
+// Eloquent. The schema is the struct.
+//
+//   model User, users
+//   field User, name, STRING, 64
+//   field User, email, STRING, 128
+//   endmodel User
+//
+// Defines User_SIZE and one offset per field (User_name, ...). Include the model file wherever
+// you use it: the tables are emitted in a COMDAT group, so the linker keeps exactly one copy.
+// ---------------------------------------------------------------------------------------------
+
+        .macro  __field_entry model, name, type, size, offset
+        .pushsection .rodata.fieldnames, "a"
+.Lfn\@: .ascii  "\name"
+.Lfne\@:
+        .popsection
+        .pushsection .data.rel.ro.model_\model, "aG", %progbits, model_\model, comdat
+        .quad   .Lfn\@, .Lfne\@ - .Lfn\@, \offset, \size, \type
+        .popsection
+        .endm
+
+        .macro  model name, table
+        .set    \name\()_SIZE, REC_HEADER
+        .set    \name\()_NFIELDS, 0
+        .set    \name\()_id, REC_id
+        .set    \name\()_created_at, REC_created_at
+        .set    \name\()_updated_at, REC_updated_at
+        .pushsection .data.rel.ro.model_\name, "aG", %progbits, model_\name, comdat
+        .balign 8
+        .global \name\()_fields
+\name\()_fields:
+        .popsection
+        __field_entry \name, id, FT_INT, 8, REC_id
+        .set    \name\()_NFIELDS, \name\()_NFIELDS + 1
+        .pushsection .rodata.modelnames, "a"
+\name\()_label:
+        .ascii  "\name"
+\name\()_label_end:
+\name\()_table:
+        .ascii  "\table"
+\name\()_table_end:
+\name\()_path:
+        .asciz  "storage/database/\table\().db"
+        .popsection
+        .endm
+
+        .macro  field model, name, type, size=8
+        .set    \model\()_\name, \model\()_SIZE
+        __field_entry \model, \name, FT_\type, \size, \model\()_\name
+        .set    \model\()_SIZE, \model\()_SIZE + ((\size + 7) & ~7)
+        .set    \model\()_NFIELDS, \model\()_NFIELDS + 1
+        .endm
+
+        .macro  endmodel name
+        __field_entry \name, created_at, FT_TIMESTAMP, 8, REC_created_at
+        __field_entry \name, updated_at, FT_TIMESTAMP, 8, REC_updated_at
+        .set    \name\()_NFIELDS, \name\()_NFIELDS + 2
+        .pushsection models, "aG", %progbits, model_\name, comdat
+        .balign 8
+        .global \name\()_model
+\name\()_model:
+        .quad   \name\()_label, \name\()_label_end - \name\()_label
+        .quad   \name\()_table, \name\()_table_end - \name\()_table
+        .quad   \name\()_path, \name\()_SIZE, \name\()_NFIELDS, \name\()_fields
+        .popsection
+        .endm
+
+        .endif  // LARAVEL_INC

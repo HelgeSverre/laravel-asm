@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# tests/run.sh: the feature test runner (./armtisan test runs it in the dev container).
+#
+# Boots the real binary against a scratch storage directory, then runs every test_* function
+# in tests/Feature/*.sh. Assertions read real HTTP responses; nothing is mocked.
+set -uo pipefail
+
+APP=$(cd "$(dirname "$0")/.." && pwd)
+BIN=$APP/build/armtisan
+PORT=${TEST_PORT:-8077}
+BASE=http://127.0.0.1:$PORT
+FILTER=${1:-}
+
+WORK=$(mktemp -d)
+mkdir -p "$WORK/storage/database" "$WORK/storage/framework/sessions" "$WORK/storage/logs"
+cat > "$WORK/.env" <<ENV
+APP_NAME=laravel-asm
+APP_ENV=testing
+APP_DEBUG=true
+PORT=$PORT
+WORKERS=4
+ENV
+cd "$WORK"
+
+artisan() { "$BIN" "$@"; }
+
+artisan migrate:fresh --seed >/dev/null 2>&1 || true
+artisan serve >"$WORK/serve.log" 2>&1 &
+SERVER=$!
+trap 'kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null' EXIT
+for _ in $(seq 50); do
+    curl -s -o /dev/null "$BASE/up" && break
+    sleep 0.05
+done
+
+# ---- the HTTP client -------------------------------------------------------------------------
+JAR=$WORK/cookies
+HEADERS_FILE=$WORK/headers
+STATUS=""
+BODY=""
+HEADERS=""
+
+request() { # request METHOD PATH [curl args...]
+    local method=$1 path=$2
+    shift 2
+    BODY=$(curl -s -X "$method" -D "$HEADERS_FILE" -b "$JAR" -c "$JAR" "$@" "$BASE$path")
+    HEADERS=$(tr -d '\r' < "$HEADERS_FILE")
+    STATUS=$(head -1 <<< "$HEADERS" | cut -d' ' -f2)
+}
+get() { request GET "$@"; }
+post() { request POST "$@"; }
+csrf_token() { grep -o 'name="_token" value="[0-9a-f]*"' <<< "$BODY" | head -1 | sed 's/.*value="//; s/"//'; }
+
+# ---- assertions -------------------------------------------------------------------------------
+FAILED=0
+PASSED=0
+CURRENT_FAILED=0
+
+fail() {
+    CURRENT_FAILED=1
+    printf '      \e[31m%s\e[0m\n' "$1"
+}
+assert_status() { [ "$STATUS" = "$1" ] || fail "expected status $1, got $STATUS"; }
+assert_see() { grep -qF -- "$1" <<< "$BODY" || fail "did not see: $1"; }
+assert_dont_see() { ! grep -qF -- "$1" <<< "$BODY" || fail "saw: $1"; }
+assert_header() { grep -qiF -- "$1" <<< "$HEADERS" || fail "missing header: $1"; }
+assert_body_is() { [ "$BODY" = "$1" ] || fail "body was: ${BODY:0:200}"; }
+assert_equals() { [ "$1" = "$2" ] || fail "expected [$1], got [$2]"; }
+assert_contains() { grep -qF -- "$2" <<< "$1" || fail "[$2] not in: ${1:0:300}"; }
+
+# ---- run --------------------------------------------------------------------------------------
+for file in "$APP"/tests/Feature/*.sh; do
+    # shellcheck source=/dev/null
+    source "$file"
+    suite=$(basename "$file" .sh)
+    printf '\n  \e[1m%s\e[0m\n' "$suite"
+    for t in $(declare -F | awk '{print $3}' | grep '^test_'); do
+        if [ -n "$FILTER" ] && [[ $t != *$FILTER* ]]; then unset -f "$t"; continue; fi
+        CURRENT_FAILED=0
+        rm -f "$JAR"
+        "$t"
+        name=${t#test_}
+        if [ $CURRENT_FAILED = 0 ]; then
+            PASSED=$((PASSED + 1))
+            printf '  \e[32m✓\e[0m %s\n' "${name//_/ }"
+        else
+            FAILED=$((FAILED + 1))
+            printf '  \e[31m⨯\e[0m %s\n' "${name//_/ }"
+        fi
+        unset -f "$t"
+    done
+done
+
+printf '\n  Tests:    '
+[ $FAILED -gt 0 ] && printf '\e[31m%d failed\e[0m, ' "$FAILED"
+printf '\e[32m%d passed\e[0m\n\n' "$PASSED"
+if [ $FAILED -gt 0 ]; then
+    printf '  serve.log:\n'
+    tail -20 "$WORK/serve.log"
+    exit 1
+fi
