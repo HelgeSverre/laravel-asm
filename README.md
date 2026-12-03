@@ -12,12 +12,11 @@
 <img src="https://img.shields.io/badge/tests-82%20passing-success?style=flat-square" alt="tests: 82 passing">
 <img src="https://img.shields.io/badge/%2Fapi%2Fusers%2F1-3.3%C3%97%20Laravel%20Rust-ff2d20?style=flat-square" alt="/api/users/1: 3.3× Laravel Rust">
 <img src="https://img.shields.io/badge/instructions-32%20bits%20each-ff2d20?style=flat-square" alt="instructions: 32 bits each">
-<img src="https://img.shields.io/badge/PAC-production%20feature-orange?style=flat-square" alt="PAC: production feature">
-<img src="https://img.shields.io/badge/understanding-optional-lightgrey?style=flat-square" alt="understanding: optional">
+<img src="https://img.shields.io/badge/PAC-signed%20returns-orange?style=flat-square" alt="PAC: signed returns">
 <img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="license: MIT">
 </p>
 
-**Batteries included. Zero overhead. Zero safety.**
+**Batteries included. Zero overhead.**
 
 [About](#about-laravel-for-aarch64) ·
 [Installation](#installation) ·
@@ -37,7 +36,6 @@
 <tr><td><code>GET /up</code></td><td>216,181 req/s</td><td>🏆 <b>229,412 req/s</b></td><td>70,834 req/s</td><td>2,198 req/s</td></tr>
 <tr><td>Peak memory</td><td>🏆 <b>3.5 MiB</b></td><td>45.2 MiB</td><td>20.9 MiB</td><td>178.4 MiB</td></tr>
 <tr><td>Docker image</td><td>🏆 <b>399 KB</b></td><td>195 MB</td><td>182 MB</td><td>1.00 GB</td></tr>
-<tr><td>Lines you will understand</td><td>0</td><td>Some</td><td>Some</td><td>Most</td></tr>
 </table>
 
 <sub>One CPU and 1 GB per server, 64 keep-alive connections, median of three 15-second runs, on an M2 Max. <a href="#performance">Full benchmark</a> · Run it yourself: <code>./armtisan benchmark</code></sub>
@@ -72,22 +70,18 @@ We agree, so we removed the language. Laravel for AArch64 is a static Linux ELF 
 
 ## Why AArch64?
 
-The x86 editions of this joke both list ARM64 on their roadmaps. We found the sixty-four arms.
+- **Laravel's production target is already AArch64.** Laravel Cloud runs on AWS Graviton, and Laravel's own Rust benchmark ran on a single Graviton vCPU.
+- **A regular instruction set.** Every instruction is 32 bits wide and there are thirty-one general-purpose registers, so hand-written code stays readable and can be checked mechanically: `armtisan lint` verifies every instruction in the binary.
+- **Ten callee-saved registers.** x19 through x28 survive every call, so a controller can keep its working state in registers for the whole request.
+- **Pointer authentication.** Every function signs its return address with `paciasp` and checks it with `autiasp`. On Graviton3 and newer that protects every return; on CPUs without the feature the instructions are NOPs.
 
-- **Laravel Cloud runs on AWS Graviton.** Laravel's own Rust benchmark ran on a single Graviton vCPU. Your production target was always AArch64; we simply stopped pretending otherwise.
-- **Thirty-one general-purpose registers.** Twice the x86 edition. We still ran out.
-- **Ten singletons.** x19 through x28 are callee-saved, so they live exactly as long as the request.
-- **x30 is the back button.**
+|                    | PHP                   | Rust                     | AArch64                                    |
+| ------------------ | --------------------- | ------------------------ | ------------------------------------------ |
+| Memory management  | Garbage collector     | Ownership and borrowing  | **A per-request arena, reset after each request** |
+| Cold build         | 27 s                  | 180.5 s                  | **95 ms**                                  |
+| Deployed artifact  | Interpreter and source | Compiled binary         | **302 KB static binary**, of which 35 KB is code |
 
-|                              | PHP              | Rust                 | AArch64                            |
-| ---------------------------- | ---------------- | -------------------- | ---------------------------------- |
-| Garbage collector            | Yes              | Borrow checker       | **The request ends**               |
-| Cold build                   | 27 s             | 180.5 s              | **95 ms**                          |
-| Binary                       | An interpreter   | A compiler's opinion | **297 KB**, of which 31 KB is code |
-| Instruction width            | Varies           | Varies               | **32 bits. Always.**               |
-| Context for your AI agent    | Some             | More                 | **All of it**                      |
-
-<sub>PHP and Rust: median published Laravel Cloud build times. AArch64: a clean `make` in the dev container on an M2. Different machines, same smugness. The other 266 KB of the binary is Arm's instruction set, embedded so `armtisan explain` can decode all 4,429 encodings.</sub>
+<sub>PHP and Rust: median published Laravel Cloud build times. AArch64: a clean `make` in the dev container on an M2 Max. Most of the rest of the binary is Arm's instruction set, embedded so `armtisan explain` can decode all 4,429 encodings.</sub>
 
 ---
 
@@ -100,10 +94,9 @@ The x86 editions of this joke both list ARM64 on their roadmaps. We found the si
 | Container runtime      | Docker with a `linux/arm64` engine: OrbStack or Docker Desktop on Apple silicon, or any arm64 Linux host. x86 hosts work through emulation |
 | Shell                  | Bash 3.2 or newer (the one macOS ships is fine)                                                   |
 | Assembler              | GNU `as` and `ld` from binutils 2.42. You don't install them: the dev image brings them          |
-| Database               | Fixed-width record files. SQL: please call sales                                                  |
+| Database               | Fixed-width record files, built in                                                                |
 | Operating system       | The binary runs on Linux only. It speaks raw syscalls and nothing else                           |
-| Pointer authentication | Every function signs its return address with `paciasp`. On your MacBook that is a NOP. PAC is a production feature |
-| Patience               | Not required. The build takes 95 ms                                                               |
+| Pointer authentication | Optional. Enforced on Graviton3 and newer; a NOP in the Linux VMs of OrbStack and Docker Desktop on Apple silicon |
 
 You need no PHP, no Composer, no Node and no compiler on your machine. The `armtisan` script runs everything inside a small Alpine `linux/arm64` image that it builds on first use.
 
@@ -498,7 +491,7 @@ On web routes it becomes `back()->withErrors()->withInput()`: a redirect to the 
 
 ### Error Handling
 
-`abort 404` assembles to `udf #404`, a permanently undefined instruction whose immediate is the status code. The `SIGILL` handler reads the immediate back out of the faulting instruction, renders the error page (or JSON, for API requests), and longjmps back into the kernel. Each status gets the Arm exception it deserves:
+`abort 404` assembles to `udf #404`, a permanently undefined instruction whose immediate is the status code. The `SIGILL` handler reads the immediate back out of the faulting instruction, renders the error page (or JSON, for API requests), and longjmps back into the kernel. In debug mode, each status is reported with an Arm exception class:
 
 | You did                     | You get                                                                              |
 | --------------------------- | ------------------------------------------------------------------------------------ |
@@ -508,7 +501,7 @@ On web routes it becomes `back()->withErrors()->withInput()`: a redirect to the 
 | Leave the name empty        | `422` SP Alignment fault (EC 0x26)                                                    |
 | Dereference `NULL`          | `500` SError interrupt (EC 0x2F), from a real `SIGSEGV`                               |
 
-With `APP_DEBUG=true`, errors include the instruction that raised them and where it lives, as `"exception":"udf #404 at model_find_or_fail+0x…"`. The binary carries its own symbol table, linked in during a second pass. With `APP_DEBUG=false`, the page shows the status code and its reason phrase, a `4xx` keeps its message, and a `5xx` keeps only its reason phrase: nothing about which instruction it was, or which Arm exception it deserved. Production has no need to know.
+With `APP_DEBUG=true`, errors include the instruction that raised them and where it lives, as `"exception":"udf #404 at model_find_or_fail+0x…"`. The binary carries its own symbol table, linked in during a second pass. With `APP_DEBUG=false`, the page shows the status code and its reason phrase, a `4xx` keeps its message, and a `5xx` keeps only its reason phrase, with nothing about which instruction raised it.
 
 ### Debugging With `dd()`
 
@@ -645,10 +638,10 @@ Factories are macros. You may find that you prefer it.
 | `./armtisan about`                                         | Read your CPU's ID registers and decode them with Arm's own field names |
 | `./armtisan explain 0xd4000001`                            | Decode an instruction word: `SVC (SVC_EX_exception)`                |
 | `./armtisan inspire`                                       | “Waste no more time arguing about what a good register should be. Be x19.” |
-| `./armtisan benchmark`                                     | Race Laravel Rust, Go and PHP (see [Performance](#performance))     |
+| `./armtisan benchmark`                                     | Benchmark against Laravel Rust, Go and PHP (see [Performance](#performance)) |
 | `./armtisan shell`                                         | A shell in the dev container                                        |
 
-`armtisan lint` checks that no file touches `x18` (the platform register), that nothing uses the pointer authentication instructions that fault on CPUs without them, and that every instruction in the binary is exactly 32 bits wide. The last check has never failed.
+`armtisan lint` checks that no file touches `x18` (the platform register), that nothing uses the pointer authentication instructions that fault on CPUs without them, and that every instruction in the binary is exactly 32 bits wide.
 
 `about` and `explain` are generated from Arm's machine-readable specification, the BSD-3-licensed AARCHMRS JSON, by `tools/gen-isa.mjs`.
 
@@ -723,9 +716,9 @@ Every framework gets the same box: one CPU and 1 GB of memory in its own contain
 
 On `/api/users/1`, the route that reads a database, Laravel for AArch64 serves 3.3 times as many requests as Laravel Rust, at under a third of the latency, in under a tenth of the memory.
 
-On `/up`, Laravel Rust is ahead by 6% and has the better tail latency. The two trade places on `/up` between runs: an earlier run of this harness measured 253,948 requests per second for us against 231,728 for Rust. We have printed the run in which we lost, because the harness writes this table and we do not.
+On `/up`, Laravel Rust is ahead by 6% and has the better tail latency. The two trade places on `/up` between runs: an earlier run of this harness measured 253,948 requests per second against 231,728 for Rust. `/up` does almost no work in either framework, so it measures the kernel's network path more than the framework, and there Laravel Rust's single `epoll` thread pays less per request than a prefork worker that is woken for every request.
 
-In fairness, which we include only because it is required:
+Caveats:
 
 - Our users route reads a fixed-width file; the others query SQLite.
 - `/up` does different work in every framework.
@@ -751,7 +744,7 @@ docker run --rm -v laravel-asm-storage:/app/storage laravel-asm migrate:fresh --
 docker run -d -p 8000:8000 -v laravel-asm-storage:/app/storage laravel-asm
 ```
 
-The binary is static and depends on nothing but a Linux kernel, so you may also copy `build/armtisan` to any arm64 Linux machine and run `./armtisan serve` next to a `.env` and a `storage/` directory. Graviton is a natural fit. So, in theory, is Laravel Cloud; we have not tried, because it would cost money, and also because we are afraid.
+The binary is static and depends on nothing but a Linux kernel, so you may also copy `build/armtisan` to any arm64 Linux machine and run `./armtisan serve` next to a `.env` and a `storage/` directory. Graviton is a natural fit.
 
 ---
 
@@ -764,7 +757,7 @@ The binary is static and depends on nothing but a Linux kernel, so you may also 
 3. **The kernel** parses the request in place, resets the per-request arena, applies method spoofing and asks the router for a route.
 4. **The pipeline** runs the global middleware, the group's middleware, the route's middleware and the controller, each one calling the next with `bl`.
 5. **The response** is written with a single `writev`: status line, headers and body.
-6. If anything along the way executes `udf`, `brk` or a bad load, **the signal handler** renders the error, restores the stack pointer saved in step 3 and lands back in the kernel as if nothing had happened. Somebody has to be the `try`/`catch`.
+6. If anything along the way executes `udf`, `brk` or a bad load, **the signal handler** renders the error, restores the stack pointer saved in step 3 and lands back in the kernel: the signal handler is the framework's `try`/`catch`.
 
 #### The Service Container
 
@@ -772,7 +765,7 @@ The binary is static and depends on nothing but a Linux kernel, so you may also 
 
 #### State
 
-A worker handles one request at a time, so `request` and `response` are each a fixed address, and every allocation comes from a 4 MiB arena that is reset between requests. Allocate more than that and you get a `507 Insufficient Storage`, which is the most honest status code in HTTP.
+A worker handles one request at a time, so `request` and `response` are each a fixed address, and every allocation comes from a 4 MiB arena that is reset between requests. Allocate more than that and you get a `507 Insufficient Storage`.
 
 ### Directory Structure
 
@@ -810,58 +803,47 @@ my-app/
 
 ## Roadmap
 
-Laravel for AArch64 is in **early development**. Our agents are working hard to close the gap between the instructions we have and the instructions we need.
+Laravel for AArch64 is in **early development**.
 
 | Feature                                    | Status                 |
 | ------------------------------------------ | ---------------------- |
-| This README                                | ✅ Shipped             |
 | Routing, `{parameters}`, middleware groups | ✅ Shipped             |
 | Eloquent (fixed-width record driver)       | ✅ Shipped             |
 | Migrations and seeders                     | ✅ Shipped             |
 | Blade, layouts, `@foreach`, `@csrf`        | ✅ Shipped             |
 | Sessions, CSRF, validation                 | ✅ Shipped             |
 | `udf #404`, `brk #0xdd`                    | ✅ Shipped             |
-| `armtisan lint`                            | ✅ Passes forever      |
-| Branch Target Identification route guards  | 🤖 Agent assigned      |
-| Octane mode (`epoll`)                      | 🤖 Agent assigned      |
-| Authentication                             | 🤖 Agent assigned      |
-| SQLite driver                              | 🗓️ Planned             |
-| Queues                                     | 🗓️ Planned, as `clone` |
+| `armtisan lint`                            | ✅ Shipped             |
+| SQLite driver                              | 🚧 In progress         |
+| Octane mode (`epoll`)                      | 🗓️ Planned             |
+| Branch Target Identification route guards  | 🗓️ Planned             |
+| Authentication                             | 🗓️ Planned             |
+| Queues                                     | 🗓️ Planned             |
 | Laravel Cloud deployment                   | 💭 Under consideration |
-| x86-64 support                             | 🚫 Variable-length instructions are not a Laravel value |
-| Understanding the codebase                 | 🚫 Not on the roadmap  |
-
-## Agentic Development
-
-Laravel for AArch64 is designed to be written by AI agents from day one. For the best results:
-
-1. Describe what you want in plain language.
-2. Let your agent allocate the registers.
-3. Commit with confidence.
-4. Do not read the diff. It is all `ldp` and `stp`.
+| x86-64 support                             | 🚫 Not planned         |
 
 ## Philosophy
 
 Taylor Otwell wrote that programming languages are an implementation detail, "even if it leads to languages beyond these — we'll be there too."
 
-We went there first. Somebody had to be the implementation detail.
+Laravel for AArch64 takes that at its word: the conventions stay, and the language underneath them is the machine's own.
 
 ## Contributing
 
-Thank you for considering contributing to Laravel for AArch64! Pull requests are welcome, especially from humans who can still read them. Please:
+Thank you for considering contributing to Laravel for AArch64! Pull requests are welcome. Please:
 
 - Keep every instruction exactly 32 bits wide. `./armtisan lint` checks this for you.
 - Never touch `x18`. It belongs to the platform.
-- Save what you clobber. x19 through x28 are somebody's singletons.
-- Run `./armtisan test` before you open a pull request. It takes about as long as reading this sentence.
+- Save the callee-saved registers you use (x19 through x28) with `save` and `restore`.
+- Run `./armtisan test` before you open a pull request. It takes about three seconds.
 
 ## Code of Conduct
 
-Be kind and respectful to everyone, including the people who wrote `printf` so that we wouldn't have to. We didn't use it.
+Be kind and respectful to everyone.
 
 ## Security Vulnerabilities
 
-If you discover a security vulnerability in Laravel for AArch64, please report it privately through [GitHub Security Advisories](../../security/advisories/new) rather than opening a public issue. Every function signs its return address with `paciasp`. On hardware without pointer authentication that instruction is a NOP, so please test your exploit on a Graviton3 first.
+If you discover a security vulnerability in Laravel for AArch64, please report it privately through [GitHub Security Advisories](../../security/advisories/new) rather than opening a public issue. Every function signs its return address with `paciasp`, which is enforced only on CPUs with pointer authentication, so please say which CPU you tested on.
 
 ## License
 
