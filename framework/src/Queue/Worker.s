@@ -21,7 +21,6 @@
         .set SYS_ppoll, 73
         .set SYS_rt_sigprocmask, 135
         .set SYS_renameat2, 276
-        .set ENOENT, 2
         .set SIGQUIT, 3
         .set SIG_BLOCK, 0
         .set SIG_UNBLOCK, 1

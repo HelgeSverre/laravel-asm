@@ -12,8 +12,6 @@
 
         .include "framework/include/laravel.inc"
 
-        .set ENOENT, 2
-
         .bss
         .balign 8
 mail_mark:      .skip 8                 // out_len at mail_begin

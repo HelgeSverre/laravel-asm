@@ -19,7 +19,6 @@
 
         .set SYS_lseek, 62
         .set SYS_renameat2, 276
-        .set ENOENT, 2
         .set O_EXCL, 0200
 
         .set QN_AVAILABLE, 0            // the parts of a waiting job's file name
@@ -363,13 +362,13 @@ fn queue_file_name
         mov     x0, x20
         ldr     x1, [x19, #JR_available_at]
         mov     x2, #19
-        bl      put_digits
+        bl      queue_digits
         mov     w21, #'.'
         strb    w21, [x20, #QN_SEQ - 1]
         add     x0, x20, #QN_SEQ
         ldr     x1, [x19, #JR_seq]
         mov     x2, #19
-        bl      put_digits
+        bl      queue_digits
         strb    w21, [x20, #QN_UUID - 1]
         add     x0, x20, #QN_UUID
         add     x1, x19, #JR_uuid
@@ -441,11 +440,11 @@ fn job_file_rename
         mov     x0, x19
         mov     x1, x21
         mov     x2, #19
-        bl      put_digits
+        bl      queue_digits
         add     x0, x19, #QN_SEQ
         mov     x1, x22
         mov     x2, #19
-        bl      put_digits
+        bl      queue_digits
         restore x21, x22
         restore x19, x20
         ret_fn
@@ -523,8 +522,8 @@ fn realtime
         madd    x0, x1, x10, x9
         ret_fn
 
-// put_digits(x0 dst, x1 value, x2 width): value as exactly width digits, zero-padded
-leaf put_digits
+// queue_digits(x0 dst, x1 value, x2 width): value as exactly width digits, zero-padded
+leaf queue_digits
         add     x9, x0, x2
         mov     x10, #10
 1:      cbz     x2, 2f
