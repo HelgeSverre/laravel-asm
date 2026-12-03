@@ -13,7 +13,7 @@ FROM scratch
 COPY --from=build /armtisan /armtisan
 COPY --from=build /app /app
 WORKDIR /app
-ENV PORT=8000 WORKERS=64 APP_NAME=laravel-asm
+ENV PORT=8000 APP_NAME=laravel-asm
 EXPOSE 8000
 ENTRYPOINT ["/armtisan"]
 CMD ["serve"]

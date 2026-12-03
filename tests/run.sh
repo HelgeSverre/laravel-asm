@@ -54,6 +54,22 @@ get() { request GET "$@"; }
 post() { request POST "$@"; }
 csrf_token() { grep -o 'name="_token" value="[0-9a-f]*"' <<< "$BODY" | head -1 | sed 's/.*value="//; s/"//'; }
 
+serve_also() { # serve_also PORT [VAR=value...]: a second instance on PORT, its pid in OTHER
+    local port=$1
+    shift
+    env "$@" PORT="$port" "$BIN" serve >/dev/null 2>&1 &
+    OTHER=$!
+    for _ in $(seq 50); do
+        curl -s -o /dev/null "http://127.0.0.1:$port/up" && return 0
+        sleep 0.05
+    done
+    fail "the instance on port $port did not boot"
+}
+stop_also() { kill "$OTHER" 2>/dev/null; wait "$OTHER" 2>/dev/null; }
+db_file() { # the file the current driver keeps the users in
+    if [ "$DRIVER" = sqlite ]; then echo storage/database/database.sqlite; else echo storage/database/users.db; fi
+}
+
 # ---- assertions -------------------------------------------------------------------------------
 FAILED=0
 PASSED=0

@@ -30,7 +30,7 @@ SKIP_BUILD=1 bash benchmarks/run.sh               # reuse the images from the la
 | `SERVER_CPUSET` | 1 | `--cpuset-cpus` for the server under test |
 | `LOADGEN_CPUSET` | 4-7 | `--cpuset-cpus` for oha |
 | `SAMPLER_CPUSET` | 11 | `--cpuset-cpus` for the cgroup sampler |
-| `ASM_WORKERS` | 64, or `CONNECTIONS` if larger | laravel-asm's forked workers (one connection each) |
+| `ASM_WORKERS` | One per CPU the container may use | laravel-asm's worker processes, each an `epoll` event loop |
 | `OCTANE_WORKERS` | 4 | Octane workers, as in Laravel's 1-vCPU benchmark |
 | `READY_TIMEOUT` | 120 | Seconds to wait for `/up` after a server starts |
 | `SKIP_BUILD` | 0 | 1 to use the existing images |

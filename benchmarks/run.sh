@@ -13,7 +13,7 @@
 # Environment, with defaults:
 #   CONNECTIONS=64  DURATION=15 (seconds per run)  RUNS=3  WARMUP=5 (seconds)
 #   SERVER_CPUS=1  SERVER_MEMORY=1g  SERVER_CPUSET=1  LOADGEN_CPUSET=4-7  SAMPLER_CPUSET=11
-#   ASM_WORKERS=max(64, CONNECTIONS)  OCTANE_WORKERS=4  READY_TIMEOUT=120
+#   ASM_WORKERS=(one per CPU)  OCTANE_WORKERS=4  READY_TIMEOUT=120
 #   SKIP_BUILD=0 (1: use the images already built)  OHA_IMAGE=ghcr.io/hatoo/oha:1.17.0
 #
 # Output: benchmarks/results/<UTC timestamp>/ (raw oha JSON, samples, logs) and benchmarks/RESULTS.md.
@@ -32,7 +32,7 @@ SERVER_MEMORY=${SERVER_MEMORY:-1g}
 SERVER_CPUSET=${SERVER_CPUSET:-1}
 LOADGEN_CPUSET=${LOADGEN_CPUSET:-4-7}
 SAMPLER_CPUSET=${SAMPLER_CPUSET:-11}
-ASM_WORKERS=${ASM_WORKERS:-$((CONNECTIONS > 64 ? CONNECTIONS : 64))}
+ASM_WORKERS=${ASM_WORKERS:-}       # empty: the framework's default, one event loop per CPU
 OCTANE_WORKERS=${OCTANE_WORKERS:-4}
 READY_TIMEOUT=${READY_TIMEOUT:-120}
 SKIP_BUILD=${SKIP_BUILD:-0}
@@ -54,7 +54,7 @@ image_of() { echo "laravel-bench-${1#laravel-}"; }
 # Per-framework `docker run` arguments, one per line
 run_args_of() {
     case $1 in
-        laravel-asm) printf '%s\n' -e "WORKERS=$ASM_WORKERS" ;;
+        laravel-asm) [ -z "$ASM_WORKERS" ] || printf '%s\n' -e "WORKERS=$ASM_WORKERS" ;;
         # Laravel Rust and Go only answer the host in APP_URL in production (TrustHosts)
         laravel-rust) printf '%s\n' -e "APP_URL=http://laravel-rust:8000" ;;
         laravel-go) printf '%s\n' -e "APP_URL=http://laravel-go:8000" ;;
@@ -94,7 +94,7 @@ record_meta() {
         echo "server_cpuset=$SERVER_CPUSET"
         echo "loadgen_cpuset=$LOADGEN_CPUSET"
         echo "sampler_cpuset=$SAMPLER_CPUSET"
-        echo "asm_workers=$ASM_WORKERS"
+        echo "asm_workers=${ASM_WORKERS:-one per CPU}"
         echo "octane_workers=$OCTANE_WORKERS"
         echo "oha_image=$OHA_IMAGE"
         echo "oha=$(docker run --rm "$OHA_IMAGE" --version 2>/dev/null | head -1)"
@@ -106,7 +106,10 @@ record_meta() {
             echo "host_memory_gib=$(($(sysctl -n hw.memsize) / 1073741824))"
             echo "host_os=macOS $(sw_vers -productVersion)"
         else
-            echo "host_cpu=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1)"
+            # arm64 /proc/cpuinfo has no model name; lscpu knows it (Neoverse-V2 on Graviton4)
+            echo "host_cpu=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1 | grep . ||
+                lscpu 2>/dev/null | sed -n 's/^Model name:[[:space:]]*//p' | head -1)"
+            [ -r /sys/devices/virtual/dmi/id/product_name ] && echo "host_instance=$(cat /sys/devices/virtual/dmi/id/product_name)"
             echo "host_cores=$(nproc)"
             echo "host_memory_gib=$(awk '/MemTotal/ { printf "%d", $2 / 1048576 }' /proc/meminfo)"
             echo "host_os=$(uname -sr)"
