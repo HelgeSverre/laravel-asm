@@ -10,6 +10,12 @@
 // Locks are fcntl(F_SETLK) byte ranges on the lock-byte page, as in os_unix.c. Nobody waits while
 // holding SHARED: a busy lock drops everything, sleeps a millisecond and tries again, for five
 // seconds, and then it is "database is locked".
+//
+// Between transactions a worker keeps two things, as pager.c does: the file descriptor, and the
+// pages it has read. The descriptor is reopened when the path names another file (deleted, or
+// replaced). The pages are kept while bytes 24..40 of the header (the file change counter, the
+// page count and the freelist) are what they were when the pages were read: every writer bumps
+// the counter, so a match means the file has not changed since.
 
         .include "framework/include/laravel.inc"
         .include "framework/include/sqlite.inc"
@@ -17,6 +23,8 @@
         .set SQ_PATH_MAX, 4096
         .set SQ_CACHE_MAX, 2048                 // pages one transaction may touch
         .set SQ_CACHE_BYTES, 0x1000000          // 16 MiB of page buffers (pages and their originals)
+        .set SQ_KEEP_MAX, 256                   // pages kept from one transaction to the next
+        .set SQ_KEEP_BYTES, 0x200000            // and the bytes they may take
         .set SQ_SECTOR, 4096                    // the journal's sector size, as this sqlite3 build assumes
         .set SQ_WRITER_VERSION, 3045003         // header offset 96: the format we were checked against
 
@@ -25,6 +33,8 @@
         .global sq_fd, sq_pgsz, sq_usable, sq_npages, sq_orig_npages, sq_path, sq_pathlen
 sq_fd:          .skip 8
 sq_isopen:      .skip 8
+sq_dev:         .skip 8                 // st_dev and st_ino of the open file
+sq_ino:         .skip 8
 sq_lock:        .skip 8                 // LOCK_*
 sq_txn:         .skip 8                 // 0 none, 1 read, 2 write
 sq_jstate:      .skip 8                 // 0 no journal, 1 journal written, 2 database being written
@@ -32,7 +42,9 @@ sq_pgsz:        .skip 8
 sq_usable:      .skip 8                 // page size less the reserved bytes
 sq_npages:      .skip 8
 sq_orig_npages: .skip 8                 // the size when the transaction began: the journal's mxPg
-sq_fsize:       .skip 8
+sq_cvalid:      .skip 8                 // 1: the cached pages are the file as of sq_cvers
+sq_cpgsz:       .skip 8                 // and of this page size
+sq_cvers:       .skip 16                // header bytes 24..40 when the cached pages were read
 sq_deadline:    .skip 8
 sq_crash:       .skip 8                 // DB_TEST_CRASH=1: die after the first database page
 sq_pathlen:     .skip 8
@@ -67,7 +79,7 @@ sq_jmagic:      .byte 0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7
 // Errors. Laravel would wrap these in a QueryException; we wrap them in udf #500.
 // ---------------------------------------------------------------------------------------------
 
-// sq_fail(x0 message, x1 len): abort 500. The exception handler closes the file and drops the locks.
+// sq_fail(x0 message, x1 len): abort 500. The exception handler drops the locks.
 fn sq_fail
         la      x9, abort_message
         stp     x0, x1, [x9]
@@ -354,44 +366,89 @@ fn sq_busy_wait
 // The file and its header
 // ---------------------------------------------------------------------------------------------
 
-// sq_open(x0 create): open the database read-write. A missing file is a 500 unless create is set.
+// sq_open(x0 create): the database, open read-write. The descriptor stays open from one
+// transaction to the next; when the path names another file (deleted, or replaced) it is closed
+// and the path opened again. Called with no lock held, so the close drops none. A missing file is
+// a 500 unless create is set.
 fn sq_open
         save    x19, x20
         mov     x19, x0
         bl      sq_config
+        la      x9, sq_isopen
+        ldr     x9, [x9]
+        cbz     x9, 1f
         mov     x0, #AT_FDCWD
         la      x1, sq_path
+        la      x2, sq_stat
+        mov     x3, #0
+        syscall SYS_newfstatat
+        tbnz    x0, #63, 0f
+        la      x9, sq_stat
+        ldp     x10, x11, [x9]          // st_dev, st_ino
+        la      x9, sq_dev
+        ldp     x12, x13, [x9]
+        cmp     x10, x12
+        ccmp    x11, x13, #0, eq
+        b.eq    9f                      // still the file we have open
+0:      bl      sq_close
+1:      mov     x0, #AT_FDCWD
+        la      x1, sq_path
         mov     x2, #O_RDWR
-        cbz     x19, 1f
-        mov     x2, #(O_RDWR | O_CREAT)
-1:      mov     x3, #0644
+        orr     x2, x2, #O_CLOEXEC
+        cbz     x19, 2f
+        orr     x2, x2, #O_CREAT
+2:      mov     x3, #0644
         syscall SYS_openat
-        tbz     x0, #63, 2f
+        tbz     x0, #63, 4f
         cmn     x0, #ENOENT
         b.eq    3f
         bl      sq_ioerr
 3:      bl      sq_missing
-2:      la      x9, sq_fd
+4:      la      x9, sq_fd
         str     x0, [x9]
         mov     x9, #1
         la      x10, sq_isopen
         str     x9, [x10]
-        restore x19, x20
+        la      x1, sq_stat
+        syscall SYS_fstat
+        tbz     x0, #63, 5f
+        bl      sq_ioerr
+5:      la      x9, sq_stat
+        ldp     x10, x11, [x9]
+        la      x9, sq_dev
+        stp     x10, x11, [x9]
+        bl      sq_cache_invalidate     // another file: nothing cached is from it
+9:      restore x19, x20
         ret_fn
 
-// sq_read_header(): validate the header; set the page size, usable size and page count.
+// sq_close(): close the descriptor (no lock may be held) and forget the pages read through it
+fn sq_close
+        la      x9, sq_isopen
+        ldr     x10, [x9]
+        cbz     x10, 1f
+        str     xzr, [x9]
+        la      x9, sq_fd
+        ldr     x0, [x9]
+        syscall SYS_close
+1:      bl      sq_cache_invalidate
+        ret_fn
+
+// sq_read_header(): validate the header; set the page size, usable size and page count, and keep
+// the cached pages only if header bytes 24..40 are what they were when the pages were read.
+// The page count is the in-header size when the change counter matches version-valid-for (every
+// writer since 3.7.0 keeps them equal), so no fstat is needed; otherwise the file's size.
 // An empty file is an empty database: no pages, and 4096-byte pages once it gets one.
 fn sq_read_header
         save    x19, x20
         la      x9, sq_fd
         ldr     x0, [x9]
-        la      x1, sq_stat
-        syscall SYS_fstat
-        la      x9, sq_stat
-        ldr     x19, [x9, #48]          // st_size
-        la      x9, sq_fsize
-        str     x19, [x9]
-        cbnz    x19, 1f
+        la      x1, sq_hdr
+        mov     x2, #100
+        mov     x3, #0
+        syscall SYS_pread64
+        tbz     x0, #63, 0f
+        bl      sq_ioerr
+0:      cbnz    x0, 1f
         mov     x9, #4096
         la      x10, sq_pgsz
         str     x9, [x10]
@@ -399,16 +456,9 @@ fn sq_read_header
         str     x9, [x10]
         la      x10, sq_npages
         str     xzr, [x10]
+        bl      sq_cache_invalidate
         b       9f
-1:      cmp     x19, #100
-        b.lo    .Lnotadb
-        la      x9, sq_fd
-        ldr     x0, [x9]
-        la      x1, sq_hdr
-        mov     x2, #100
-        mov     x3, #0
-        syscall SYS_pread64
-        cmp     x0, #100
+1:      cmp     x0, #100
         b.ne    .Lnotadb
         la      x0, sq_hdr
         mov     x1, #16
@@ -459,11 +509,38 @@ fn sq_read_header
         cmp     w11, w12
         b.ne    3f
         cbnz    w13, 4f
-3:      add     x13, x19, x9
+3:      mov     x19, x9
+        la      x9, sq_fd
+        ldr     x0, [x9]
+        la      x1, sq_stat
+        syscall SYS_fstat
+        tbz     x0, #63, 31f
+        bl      sq_ioerr
+31:     la      x9, sq_stat
+        ldr     x13, [x9, #48]          // st_size, in whole pages
+        add     x13, x13, x19
         sub     x13, x13, #1
-        udiv    x13, x13, x9
+        udiv    x13, x13, x19
 4:      la      x10, sq_npages
         str     x13, [x10]
+        la      x9, sq_cvalid           // pager.c: the cache stands if bytes 24..40 are the same
+        ldr     x9, [x9]
+        cbz     x9, 5f
+        ldp     x10, x11, [x20, #24]
+        la      x9, sq_cvers
+        ldp     x12, x13, [x9]
+        cmp     x10, x12
+        ccmp    x11, x13, #0, eq
+        b.ne    5f
+        la      x9, sq_cpgsz
+        ldr     x9, [x9]
+        la      x10, sq_pgsz
+        ldr     x10, [x10]
+        cmp     x9, x10
+        b.eq    9f
+5:      bl      sq_cache_reset          // another writer has been: start over from the file
+        mov     x0, x20
+        bl      sq_cache_stamp
 9:      restore x19, x20
         ret_fn
 .Lnotadb:
@@ -502,9 +579,9 @@ leaf sq_lockbyte_page
 fn sq_begin
         save    x19, x20
         mov     x19, x0
-        bl      sq_cache_reset
         and     x0, x19, #TX_CREATE
         bl      sq_open
+        bl      sq_cache_trim
         bl      sq_busy_reset
 1:      bl      sq_lock_shared
         cbz     x0, 2f
@@ -540,17 +617,10 @@ fn sq_begin
         ret_fn
 8:      bl      sq_locked
 
-// sq_end(): drop the locks and close the file. Ends every transaction, committed or not.
+// sq_end(): drop the locks. Ends every transaction, committed or not. The file stays open.
 fn sq_end
         bl      sq_unlock
-        la      x9, sq_isopen
-        ldr     x10, [x9]
-        cbz     x10, 1f
-        str     xzr, [x9]
-        la      x9, sq_fd
-        ldr     x0, [x9]
-        syscall SYS_close
-1:      la      x9, sq_txn
+        la      x9, sq_txn
         str     xzr, [x9]
         la      x9, sq_jstate
         str     xzr, [x9]
@@ -558,7 +628,8 @@ fn sq_end
 
 // sqlite_abort_cleanup(): called by the exception handler, so an abort mid-transaction cannot
 // keep the database locked. Before any database page is written the journal is just deleted;
-// after that it stays, hot, and the next reader rolls the half-written transaction back.
+// after that it stays, hot, and the next reader rolls the half-written transaction back. The
+// cached pages go too: a write transaction's changes never reached the file.
 fn sqlite_abort_cleanup
         la      x9, sq_isopen
         ldr     x9, [x9]
@@ -568,7 +639,14 @@ fn sqlite_abort_cleanup
         cmp     x9, #1
         b.ne    1f
         bl      sq_journal_delete
-1:      bl      sq_end
+1:      la      x9, sq_txn
+        ldr     x9, [x9]
+        la      x10, sq_lock
+        ldr     x10, [x10]
+        orr     x9, x9, x10
+        cbz     x9, 2f                  // between transactions: nothing to undo
+        bl      sq_cache_invalidate
+2:      bl      sq_end
 9:      ret_fn
 
 // sq_commit(): write the transaction and end it. Nothing dirty: just end it.
@@ -638,6 +716,9 @@ fn sq_commit
         ldr     x0, [x9]
         syscall SYS_fsync
         bl      sq_journal_delete       // the commit point
+        bl      sq_cache_clean          // the cached pages are the file now
+        mov     x0, x19
+        bl      sq_cache_stamp
 9:      bl      sq_end
         restore x21, x22
         restore x19, x20
@@ -655,8 +736,10 @@ fn sq_test_crash
 1:      ret_fn
 
 // ---------------------------------------------------------------------------------------------
-// The page cache. One transaction at a time: every page it reads or writes lives here until
-// the transaction ends, and a page's original is copied aside before its first change.
+// The page cache. Every page a write transaction changes lives here until it commits, with its
+// original copied aside before the first change. Pages outlive their transaction: the next one
+// keeps them if the header says the file has not changed (sq_read_header), and starts with an
+// empty cache when more than SQ_KEEP_MAX pages or SQ_KEEP_BYTES are left over.
 // ---------------------------------------------------------------------------------------------
 
 fn sq_cache_reset
@@ -665,6 +748,74 @@ fn sq_cache_reset
         la      x9, sq_region_used
         str     xzr, [x9]
         ret_fn
+
+// sq_cache_invalidate(): empty the cache, and keep nothing until a header has been read
+fn sq_cache_invalidate
+        bl      sq_cache_reset
+        la      x9, sq_cvalid
+        str     xzr, [x9]
+        ret_fn
+
+// sq_cache_stamp(x0 header): the cache is the file whose header bytes 24..40 these are
+fn sq_cache_stamp
+        ldp     x10, x11, [x0, #24]
+        la      x9, sq_cvers
+        stp     x10, x11, [x9]
+        la      x9, sq_pgsz
+        ldr     x10, [x9]
+        la      x9, sq_cpgsz
+        str     x10, [x9]
+        mov     x10, #1
+        la      x9, sq_cvalid
+        str     x10, [x9]
+        ret_fn
+
+// sq_cache_clean(): after the commit every page is as the file has it: nothing dirty, no originals
+leaf sq_cache_clean
+        la      x9, sq_nc
+        ldr     x10, [x9]
+        la      x11, sq_c_dirty
+        la      x12, sq_c_orig
+1:      cbz     x10, 2f
+        sub     x10, x10, #1
+        str     xzr, [x11, x10, lsl #3]
+        str     xzr, [x12, x10, lsl #3]
+        b       1b
+2:      ret
+
+// sq_cache_trim(): between transactions, a cache past SQ_KEEP_MAX pages or SQ_KEEP_BYTES starts
+// over, so every transaction has most of the region to itself
+fn sq_cache_trim
+        la      x9, sq_nc
+        ldr     x9, [x9]
+        cmp     x9, #SQ_KEEP_MAX
+        b.hi    1f
+        la      x9, sq_region_used
+        ldr     x9, [x9]
+        ldr     x10, =SQ_KEEP_BYTES
+        cmp     x9, x10
+        b.ls    9f
+1:      bl      sq_cache_reset
+9:      ret_fn
+
+// sq_cache_room() -> x0 = 1 if a page read for its own sake may stay in the cache
+leaf sq_cache_room
+        la      x9, sq_nc
+        ldr     x9, [x9]
+        cmp     x9, #SQ_KEEP_MAX
+        b.hs    1f
+        la      x9, sq_region_used
+        ldr     x9, [x9]
+        la      x10, sq_pgsz
+        ldr     x10, [x10]
+        add     x9, x9, x10
+        ldr     x10, =SQ_KEEP_BYTES
+        cmp     x9, x10
+        b.hi    1f
+        mov     x0, #1
+        ret
+1:      mov     x0, #0
+        ret
 
 // sq_cache_find(x0 pgno) -> x0 = slot, or -1
 leaf sq_cache_find
@@ -803,7 +954,9 @@ fn sq_write
         restore x19, x20
         ret_fn
 
-// sq_read(x0 pgno, x1 dst): copy a page, as this transaction sees it, into dst
+// sq_read(x0 pgno, x1 dst): copy a page, as this transaction sees it, into dst. A page read from
+// the file stays in the cache while there is room under SQ_KEEP_MAX: the schema page, and the
+// leaves of a small table, are then read once and not again until another writer changes the file.
 fn sq_read
         save    x19, x20
         mov     x19, x0
@@ -811,8 +964,17 @@ fn sq_read
         bl      sq_check_pgno
         mov     x0, x19
         bl      sq_cache_find
-        tbnz    x0, #63, 1f
-        la      x9, sq_c_buf
+        tbz     x0, #63, 2f
+        la      x9, sq_orig_npages
+        ldr     x9, [x9]
+        cmp     x19, x9
+        b.hi    1f
+        bl      sq_cache_room
+        cbz     x0, 1f
+        mov     x0, x19
+        bl      sq_page
+        mov     x0, x1
+2:      la      x9, sq_c_buf
         ldr     x1, [x9, x0, lsl #3]
         mov     x0, x20
         la      x9, sq_pgsz
@@ -1196,7 +1358,8 @@ fn sq_rollback_hot
         mov     x0, x19
         syscall SYS_close
         bl      sq_journal_delete
-3:      bl      sq_lock_downgrade
+3:      bl      sq_cache_invalidate     // the file was rewritten under the cache
+        bl      sq_lock_downgrade
         mov     x0, #0
         b       9f
 8:      bl      sq_unlock

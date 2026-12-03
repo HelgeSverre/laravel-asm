@@ -659,9 +659,11 @@ Rows inserted by another client appear in `User::all()` and `User::find()`. Text
 | Freelist        | Freed pages are added to the freelist and reused before the file grows.                                      |
 | Header          | The change counter, version-valid-for number, database size and schema cookie are updated on every write.   |
 | Locking         | SQLite's locking protocol: `fcntl` byte-range locks on the lock-byte page for `SHARED`, `RESERVED`, `PENDING` and `EXCLUSIVE`. A busy database is retried for five seconds. |
-| Rollback journal | The original pages are written to `<database>-journal` and synced before the database file is changed. Deleting the journal commits the transaction. A hot journal left by a crashed writer, whether this application or another client, is rolled back on the next open. |
+| Rollback journal | The original pages are written to `<database>-journal` and synced before the database file is changed. Deleting the journal commits the transaction. A hot journal left by a crashed writer, whether this application or another client, is rolled back by the next transaction. |
 
 Every Eloquent call is its own transaction. Reads hold a `SHARED` lock while they run. Writes take `RESERVED`, write the journal, then take `EXCLUSIVE` while the database pages are written.
+
+Each worker keeps the database file open between transactions, and keeps the pages it has read. At the start of every transaction it reads the 100-byte database header and compares the file change counter, page count and freelist fields with the values its cached pages were read under, the same check SQLite's pager makes. Every writer, including the `sqlite3` CLI, increments the change counter, so a change made by another connection is seen by the next request and the stale pages are read again. When nothing has changed, a `find()` reads only the header: the schema page and the table's pages come from the cache. The page count is taken from the header rather than from the file's size. If the file at `DB_DATABASE` is deleted or replaced, for example renamed over, the worker notices at the start of the next transaction, when it compares the path's device and inode numbers with the open file's, and opens the path again.
 
 #### Limitations
 
@@ -671,7 +673,7 @@ Every Eloquent call is its own transaction. Reads hold a `SHARED` lock while the
 - Databases in WAL mode are refused (run `PRAGMA journal_mode=DELETE` to convert one), and databases with `auto_vacuum` enabled are read-only.
 - A row written by the driver must fit in half a page, which is 2 KiB with 4096-byte pages. Larger rows written by other clients are read through their overflow pages.
 - The journal is synced once before the database file is written, and the database is synced before the journal is deleted. SQLite's default, `synchronous=FULL`, syncs the journal twice.
-- One write transaction can touch at most 2,048 pages (16 MiB of page buffers). A transaction that needs more is a `507`.
+- One write transaction can touch at most 2,048 pages (16 MiB of page buffers), including the pages kept from earlier transactions. At most 256 pages (2 MiB) are kept from one transaction to the next. A transaction that needs more is a `507`.
 
 #### Errors
 
@@ -691,7 +693,7 @@ As with every `500`, the message is shown only when `APP_DEBUG` is true. Console
 DB_CONNECTION=sqlite ./armtisan test
 ```
 
-This runs the whole suite against SQLite. The three tests that edit `users.db` byte by byte are skipped. `tests/Feature/SqliteTest.sh` runs with either setting: it starts its own instance with `DB_CONNECTION=sqlite` and checks each database the driver writes with the `sqlite3` CLI, using `PRAGMA integrity_check`. It covers 20,000 inserts to a b-tree three levels deep, deletes spread across thousands of pages, a 512-byte-page database grown four levels deep and emptied again, `sqlite3` and the application writing at the same time, and hot journals left by a killed `sqlite3` and by a killed application.
+This runs the whole suite against SQLite. The three tests that edit `users.db` byte by byte are skipped. `tests/Feature/SqliteTest.sh` runs with either setting: it starts its own instance with `DB_CONNECTION=sqlite` and checks each database the driver writes with the `sqlite3` CLI, using `PRAGMA integrity_check`. It covers 20,000 inserts to a b-tree three levels deep, deletes spread across thousands of pages, a 512-byte-page database grown four levels deep and emptied again, `sqlite3` and the application writing at the same time, a `sqlite3` write between two requests to the same worker, a database file deleted or replaced under a running worker, and hot journals left by a killed `sqlite3` and by a killed application.
 
 Setting `DB_TEST_CRASH=1` makes a write transaction kill its own process right after it writes its first database page, which leaves a hot journal behind. The suite uses it to check that both `sqlite3` and the driver roll such a transaction back.
 
