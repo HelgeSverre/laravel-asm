@@ -18,10 +18,10 @@ for f in $files; do
     if grep -nE '[[:space:]]+$' "$f" >/dev/null; then
         problems+="trailing whitespace on line(s) $(grep -nE '[[:space:]]+$' "$f" | cut -d: -f1 | paste -sd, -). "
     fi
-    if sed 's#//.*##' "$f" | grep -nwE 'x18|w18' >/dev/null; then
+    if sed 's#//.*##; s/"[^"]*"//g' "$f" | grep -nwE 'x18|w18' >/dev/null; then
         problems+="uses x18, the platform register. "
     fi
-    if sed 's#//.*##' "$f" | grep -nwiE 'retaa|retab|pacga|blraa|blrab|braa|brab|eretaa|eretab|ldraa|ldrab' >/dev/null; then
+    if sed 's#//.*##; s/"[^"]*"//g' "$f" | grep -niE '^[[:space:]]*([A-Za-z0-9_.]+:)?[[:space:]]*(retaa|retab|pacga|blraa|blrab|braa|brab|eretaa|eretab|ldraa|ldrab)([[:space:]]|$)' >/dev/null; then
         problems+="non-hint PAC instruction (SIGILL without FEAT_PAuth). "
     fi
     if [ -n "$problems" ]; then
