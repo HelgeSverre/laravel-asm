@@ -10,6 +10,9 @@
 // Locks are fcntl(F_SETLK) byte ranges on the lock-byte page, as in os_unix.c. Nobody waits while
 // holding SHARED: a busy lock drops everything, sleeps a millisecond and tries again, for five
 // seconds, and then it is "database is locked".
+//
+// A worker keeps the file descriptor between transactions, as pager.c does, and opens the path
+// again when it names another file (deleted, or replaced).
 
         .include "framework/include/laravel.inc"
         .include "framework/include/sqlite.inc"
@@ -25,6 +28,8 @@
         .global sq_fd, sq_pgsz, sq_usable, sq_npages, sq_orig_npages, sq_path, sq_pathlen
 sq_fd:          .skip 8
 sq_isopen:      .skip 8
+sq_dev:         .skip 8                 // st_dev and st_ino of the open file
+sq_ino:         .skip 8
 sq_lock:        .skip 8                 // LOCK_*
 sq_txn:         .skip 8                 // 0 none, 1 read, 2 write
 sq_jstate:      .skip 8                 // 0 no journal, 1 journal written, 2 database being written
@@ -67,7 +72,7 @@ sq_jmagic:      .byte 0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7
 // Errors. Laravel would wrap these in a QueryException; we wrap them in udf #500.
 // ---------------------------------------------------------------------------------------------
 
-// sq_fail(x0 message, x1 len): abort 500. The exception handler closes the file and drops the locks.
+// sq_fail(x0 message, x1 len): abort 500. The exception handler drops the locks.
 fn sq_fail
         la      x9, abort_message
         stp     x0, x1, [x9]
@@ -354,30 +359,70 @@ fn sq_busy_wait
 // The file and its header
 // ---------------------------------------------------------------------------------------------
 
-// sq_open(x0 create): open the database read-write. A missing file is a 500 unless create is set.
+// sq_open(x0 create): the database, open read-write. The descriptor stays open from one
+// transaction to the next; when the path names another file (deleted, or replaced) it is closed
+// and the path opened again. Called with no lock held, so the close drops none. A missing file is
+// a 500 unless create is set.
 fn sq_open
         save    x19, x20
         mov     x19, x0
         bl      sq_config
+        la      x9, sq_isopen
+        ldr     x9, [x9]
+        cbz     x9, 1f
         mov     x0, #AT_FDCWD
         la      x1, sq_path
+        la      x2, sq_stat
+        mov     x3, #0
+        syscall SYS_newfstatat
+        tbnz    x0, #63, 0f
+        la      x9, sq_stat
+        ldp     x10, x11, [x9]          // st_dev, st_ino
+        la      x9, sq_dev
+        ldp     x12, x13, [x9]
+        cmp     x10, x12
+        ccmp    x11, x13, #0, eq
+        b.eq    9f                      // still the file we have open
+0:      bl      sq_close
+1:      mov     x0, #AT_FDCWD
+        la      x1, sq_path
         mov     x2, #O_RDWR
-        cbz     x19, 1f
-        mov     x2, #(O_RDWR | O_CREAT)
-1:      mov     x3, #0644
+        orr     x2, x2, #O_CLOEXEC
+        cbz     x19, 2f
+        orr     x2, x2, #O_CREAT
+2:      mov     x3, #0644
         syscall SYS_openat
-        tbz     x0, #63, 2f
+        tbz     x0, #63, 4f
         cmn     x0, #ENOENT
         b.eq    3f
         bl      sq_ioerr
 3:      bl      sq_missing
-2:      la      x9, sq_fd
+4:      la      x9, sq_fd
         str     x0, [x9]
         mov     x9, #1
         la      x10, sq_isopen
         str     x9, [x10]
-        restore x19, x20
+        la      x1, sq_stat
+        syscall SYS_fstat
+        tbz     x0, #63, 5f
+        bl      sq_ioerr
+5:      la      x9, sq_stat
+        ldp     x10, x11, [x9]
+        la      x9, sq_dev
+        stp     x10, x11, [x9]
+9:      restore x19, x20
         ret_fn
+
+// sq_close(): close the descriptor. No lock may be held.
+fn sq_close
+        la      x9, sq_isopen
+        ldr     x10, [x9]
+        cbz     x10, 1f
+        str     xzr, [x9]
+        la      x9, sq_fd
+        ldr     x0, [x9]
+        syscall SYS_close
+1:      ret_fn
 
 // sq_read_header(): validate the header; set the page size, usable size and page count.
 // An empty file is an empty database: no pages, and 4096-byte pages once it gets one.
@@ -540,17 +585,10 @@ fn sq_begin
         ret_fn
 8:      bl      sq_locked
 
-// sq_end(): drop the locks and close the file. Ends every transaction, committed or not.
+// sq_end(): drop the locks. Ends every transaction, committed or not. The file stays open.
 fn sq_end
         bl      sq_unlock
-        la      x9, sq_isopen
-        ldr     x10, [x9]
-        cbz     x10, 1f
-        str     xzr, [x9]
-        la      x9, sq_fd
-        ldr     x0, [x9]
-        syscall SYS_close
-1:      la      x9, sq_txn
+        la      x9, sq_txn
         str     xzr, [x9]
         la      x9, sq_jstate
         str     xzr, [x9]

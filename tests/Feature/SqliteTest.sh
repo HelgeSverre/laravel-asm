@@ -26,8 +26,8 @@ sq_fresh() { # sq_fresh NAME [DIR]: a migrated, seeded database
     sq_artisan migrate:fresh --seed >/dev/null 2>&1 || fail "migrate:fresh --seed failed"
 }
 
-sq_serve() {
-    DB_CONNECTION=sqlite DB_DATABASE="$SQ_DB" PORT=$SQ_PORT WORKERS=4 "$BIN" serve >/dev/null 2>&1 &
+sq_serve() { # SQ_WORKERS=1 sq_serve: one worker, so every request meets the same page cache
+    DB_CONNECTION=sqlite DB_DATABASE="$SQ_DB" PORT=$SQ_PORT WORKERS=${SQ_WORKERS:-4} "$BIN" serve >/dev/null 2>&1 &
     SQ_PID=$!
     for _ in $(seq 50); do
         curl -s -o /dev/null "$SQ_BASE/up" && return 0
@@ -156,6 +156,29 @@ test_sqlite_rows_from_the_app_reach_sqlite3() {
     assert_equals "$counter" "$valid"
     assert_equals "$(stat -c %s "$SQ_DB")" "$((pages * 4096))"
     [ "$counter" = 0000000c ] || fail "the change counter was $counter after 12 write transactions"
+    sq_ok
+}
+
+test_sqlite_a_worker_follows_the_database_file_when_it_is_deleted_or_replaced() {
+    sq_fresh replacement
+    sq "UPDATE users SET name = 'Replacement' WHERE id = 1;"
+    mv "$SQ_DB" "$WORK/replacement.moved"
+    sq_fresh replaced
+    SQ_WORKERS=1 sq_serve
+    api GET /api/users/1
+    assert_see '"name":"Test User"'
+    mv "$WORK/replacement.moved" "$SQ_DB"               # renamed over the file the worker has open
+    api GET /api/users/1
+    assert_see '"name":"Replacement"'
+    rm "$SQ_DB"
+    api GET /api/users/1
+    assert_status 500
+    assert_see "Database file at path [$SQ_DB] does not exist."
+    sq_artisan migrate:fresh --seed >/dev/null 2>&1
+    api GET /api/users/1
+    assert_status 200
+    assert_see '"name":"Test User"'
+    sq_stop
     sq_ok
 }
 
