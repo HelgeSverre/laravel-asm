@@ -5,7 +5,7 @@
 ### Assembly for Artisans.
 
 <p>
-<img src="https://img.shields.io/badge/AArch64-hand--written-0091bd?style=flat-square" alt="AArch64: hand-written">
+<img src="https://img.shields.io/badge/language-AArch64%20assembly-0091bd?style=flat-square" alt="language: AArch64 assembly">
 <img src="https://img.shields.io/badge/libc-none-lightgrey?style=flat-square" alt="libc: none">
 <img src="https://img.shields.io/badge/runtime-none-lightgrey?style=flat-square" alt="runtime: none">
 <img src="https://img.shields.io/badge/build-95%20ms-success?style=flat-square" alt="build: 95 ms">
@@ -57,7 +57,7 @@ Laravel now ships in Rust and in Go. The Rust announcement asked the right quest
 
 > If humans aren't writing code anymore … does it make sense to use languages that pay a measurable price to accommodate us humans?
 
-We agree, so we removed the language. Laravel for AArch64 is a static Linux ELF written by hand in AArch64 assembly. It has no libc, no allocator and no garbage collector, and it speaks to the kernel through `svc #0`. Out of the box, it provides:
+We agree, so we removed the language. Laravel for AArch64 is a static Linux ELF written in AArch64 assembly. It has no libc, no allocator and no garbage collector, and it speaks to the kernel through `svc #0`. Out of the box, it provides:
 
 - 🛣️ **Expressive routing** with `{parameters}`, named routes and middleware groups, registered at link time.
 - 🧅 **Middleware** that really is an onion: every layer is a stack frame.
@@ -71,7 +71,7 @@ We agree, so we removed the language. Laravel for AArch64 is a static Linux ELF 
 ## Why AArch64?
 
 - **Laravel's production target is already AArch64.** Laravel Cloud runs on AWS Graviton, and Laravel's own Rust benchmark ran on a single Graviton vCPU.
-- **A regular instruction set.** Every instruction is 32 bits wide and there are thirty-one general-purpose registers, so hand-written code stays readable and can be checked mechanically: `armtisan lint` verifies every instruction in the binary.
+- **A regular instruction set.** Every instruction is 32 bits wide and there are thirty-one general-purpose registers, so the source stays readable and can be checked mechanically: `armtisan lint` verifies every instruction in the binary.
 - **Ten callee-saved registers.** x19 through x28 survive every call, so a controller can keep its working state in registers for the whole request.
 - **Pointer authentication.** Every function signs its return address with `paciasp` and checks it with `autiasp`. On Graviton3 and newer that protects every return; on CPUs without the feature the instructions are NOPs.
 
