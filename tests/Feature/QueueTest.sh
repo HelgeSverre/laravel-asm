@@ -74,7 +74,7 @@ test_signing_up_over_the_api_queues_the_welcome_email() {
     assert_contains "$mail" 'Hello Grace Hopper,'
 }
 
-test_the_registration_form_queues_the_welcome_email() {
+test_the_new_user_form_queues_the_welcome_email() {
     fresh_queue
     get /users/create
     post /users -d "_token=$(csrf_token)&name=Barbara+Liskov&email=barbara%40example.com"
@@ -82,6 +82,18 @@ test_the_registration_form_queues_the_welcome_email() {
     assert_equals 1 "$(count_files jobs)"
     artisan queue:work --once >/dev/null
     assert_equals 1 "$(mails_to 'Barbara Liskov <barbara@example.com>')"
+}
+
+test_registering_queues_the_welcome_email() {
+    fresh_queue
+    get /register
+    post /register -H "Referer: $BASE/register" --data-urlencode "_token=$(csrf_token)" \
+        --data-urlencode 'name=Rosalind Picard' --data-urlencode 'email=rosalind@example.com' \
+        --data-urlencode 'password=affective-1997' --data-urlencode 'password_confirmation=affective-1997'
+    assert_status 302
+    assert_equals 1 "$(count_files jobs)"
+    artisan queue:work --once >/dev/null
+    assert_equals 1 "$(mails_to 'Rosalind Picard <rosalind@example.com>')"
 }
 
 test_the_sync_connection_runs_the_job_inside_the_request() {

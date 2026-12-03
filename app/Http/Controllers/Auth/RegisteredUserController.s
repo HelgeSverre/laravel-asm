@@ -14,7 +14,8 @@ controller Auth_RegisteredUserController_create
 //   name      required|string|max
 //   email     required|string|lowercase|email|max|unique:users
 //   password  required|confirmed|min:8
-// then User::create() with the password hashed, Auth::login($user) and the dashboard.
+// then User::create() with the password hashed, the welcome email queued, Auth::login($user)
+// and the dashboard.
 controller Auth_RegisteredUserController_store
         save    x19, x20
         save    x21, x22
@@ -79,6 +80,8 @@ controller Auth_RegisteredUserController_store
         mov     x4, x26
         assign  User, password
         create  User
+        bl      u64_to_str
+        dispatch SendWelcomeEmail       // SendWelcomeEmail::dispatch($user->id)
         mov     x0, x19
         bl      auth_login
         lit     x0, x1, "dashboard"
