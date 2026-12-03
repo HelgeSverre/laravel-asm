@@ -57,12 +57,12 @@ The x86 editions of this joke both list ARM64 on their roadmaps. We found the si
 | ---------------------------- | ---------------- | -------------------- | ------------------------------- |
 | Garbage collector            | Yes              | Borrow checker       | **The request ends**            |
 | Cold build                   | 27 s             | 180.5 s              | **95 ms**                       |
-| Binary                       | An interpreter   | A compiler's opinion | **54 KB**, stripped             |
-| Docker image                 | Ask your agent   | Ask your agent       | **88 KB**, `FROM scratch`       |
+| Binary                       | An interpreter   | A compiler's opinion | **297 KB**, of which 31 KB is code |
+| Docker image                 | Ask your agent   | Ask your agent       | **395 KB**, `FROM scratch`      |
 | Instruction width            | Varies           | Varies               | **32 bits. Always.**            |
 | Context for your AI agent    | Some             | More                 | **All of it**                   |
 
-<sub>PHP and Rust: median published Laravel Cloud build times. AArch64: a clean `make` of 6,185 lines in the dev container on an M2. Different machines, same smugness.</sub>
+<sub>PHP and Rust: median published Laravel Cloud build times. AArch64: a clean `make` in the dev container on an M2. Different machines, same smugness. The other 266 KB of the binary is Arm's instruction set, embedded so `armtisan explain` can decode all 4,429 encodings.</sub>
 
 ## A taste of Laravel for AArch64
 
@@ -212,6 +212,9 @@ With `APP_DEBUG=true`, the JSON error includes the faulting instruction and symb
 ./armtisan make:model Post
 ./armtisan test                      # boots the real binary, curls it
 ./armtisan lint                      # checks every instruction is 32 bits wide
+./armtisan about                     # reads your CPU's ID registers, decodes them with Arm's spec
+./armtisan explain 0xd4000001        # SVC (SVC_EX_exception)
+./armtisan inspire                   # “Be x19.” — Marcus Aurelius, callee-saved
 ./armtisan benchmark                 # against Laravel Rust, see Performance
 ```
 
