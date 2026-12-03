@@ -7,7 +7,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-IMAGE=laravel-asm-dev
+IMAGE=${DEV_IMAGE:-laravel-asm-dev}   # DEV_IMAGE: build a variant under another tag
 PORT=${APP_PORT:-8000}
 
 ensure_image() {
