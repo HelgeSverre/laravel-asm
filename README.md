@@ -9,6 +9,7 @@
 <img src="https://img.shields.io/badge/libc-none-lightgrey?style=flat-square" alt="libc: none">
 <img src="https://img.shields.io/badge/runtime-none-lightgrey?style=flat-square" alt="runtime: none">
 <img src="https://img.shields.io/badge/build-95%20ms-success?style=flat-square" alt="build: 95 ms">
+<a href="https://github.com/HelgeSverre/laravel-asm/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/HelgeSverre/laravel-asm/tests.yml?branch=main&style=flat-square&label=tests" alt="tests"></a>
 <img src="https://img.shields.io/badge/%2Fapi%2Fusers%2F1-5.4%C3%97%20Laravel%20Rust-ff2d20?style=flat-square" alt="/api/users/1: 5.4× Laravel Rust">
 <img src="https://img.shields.io/badge/instructions-32%20bits%20each-ff2d20?style=flat-square" alt="instructions: 32 bits each">
 <img src="https://img.shields.io/badge/PAC-signed%20returns-orange?style=flat-square" alt="PAC: signed returns">
@@ -60,7 +61,7 @@ We agree, so we removed the language. Laravel for AArch64 is a static Linux ELF 
 
 - 🛣️ **Expressive routing** with `{parameters}`, named routes and middleware groups, registered at link time.
 - 🧅 **Middleware** that really is an onion: every layer is a stack frame.
-- 🗄️ **Eloquent** over fixed-width record files, with migrations, seeders, `findOrFail`, soft deletes and Laravel's JSON serialization.
+- 🗄️ **Eloquent** over fixed-width record files or a SQLite database (the file format, implemented in assembly), with migrations, seeders, `findOrFail`, soft deletes and Laravel's JSON serialization.
 - 🔪 **Blade**, with layouts, sections, loops, conditionals, `@csrf`, `@error` and HTML escaping done sixteen bytes at a time with NEON.
 - 🔐 **Sessions and CSRF protection** backed by `getrandom(2)` and a constant-time compare.
 - ✅ **Validation** through form requests, with JSON error bags for APIs and `back()->withErrors()->withInput()` for the web.
@@ -135,6 +136,8 @@ All of the configuration lives in `.env`. The process environment wins over the 
 | `WORKERS`   | one per CPU   | Worker processes, at most 1,024. Each is an `epoll` event loop serving up to 1,024 connections. |
 | `REQUEST_TIMEOUT` | `10`    | Seconds a client has to deliver a whole request. One that trickles in gets a `408`.           |
 | `SESSION_LOTTERY` | `2`     | Requests in a hundred that sweep expired session files: Laravel's `[2, 100]` lottery.         |
+| `DB_CONNECTION` | (unset) | Unset: one file of fixed-width records per table. `sqlite`: every table in one SQLite database. See [SQLite](#sqlite). |
+| `DB_DATABASE` | `storage/database/database.sqlite` | The SQLite database file, used when `DB_CONNECTION=sqlite`. |
 
 ### Next Steps
 
@@ -540,7 +543,7 @@ The schema is the struct:
 
 Every model gets `id`, `created_at` and `updated_at` for free. Field types are `INT`, `STRING` (with a size in bytes) and `TIMESTAMP`. The macros define `User_SIZE`, an offset per field (`User_name`, `User_email`) and the descriptor `User_model`. Include the model file wherever you use it: its tables are emitted in a COMDAT group, so the linker keeps exactly one copy. `./armtisan make:model Post` writes the skeleton.
 
-Each table is one file of fixed-width records in `storage/database/`. Record *n* lives at byte `n × User_SIZE`, so `find()` is a single `pread` on a file each worker keeps open, `all()` is a single `read`, and writes take an `flock`. A kept file that `migrate:fresh` has since deleted is noticed (it has no links left) and opened again.
+By default, each table is one file of fixed-width records in `storage/database/`; with `DB_CONNECTION=sqlite` the same models live in a SQLite database instead (see [SQLite](#sqlite)). Record *n* lives at byte `n × User_SIZE`, so `find()` is a single `pread` on a file each worker keeps open, `all()` is a single `read`, and writes take an `flock`. A kept file that `migrate:fresh` has since deleted is noticed (it has no links left) and opened again.
 
 #### Retrieving Models
 
@@ -743,9 +746,12 @@ fn HelloCommand_handle
 ## Testing
 
 ```bash
-./armtisan test             # everything
-./armtisan test csrf        # only the tests whose name contains "csrf"
+./armtisan test                          # everything
+./armtisan test csrf                     # only the tests whose name contains "csrf"
+DB_CONNECTION=sqlite ./armtisan test     # everything, against SQLite
 ```
+
+GitHub Actions runs the build, the linter and the suite on every push and pull request, once per database driver, on native AArch64 runners ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)).
 
 The suite in `tests/Feature/` is plain Bash. The runner creates a scratch storage directory, runs `migrate:fresh --seed`, boots the real binary with four workers and sends real HTTP requests with `curl`. Nothing is mocked. A test is a function whose name starts with `test_`:
 
@@ -847,6 +853,7 @@ A worker runs one request at a time, so `request` and `response` are each a fixe
 
 ```
 my-app/
+├── .github/workflows/tests.yml    # CI: build, lint and the suite on AArch64, per driver
 ├── app/
 │   ├── Http/
 │   │   ├── Controllers/           # *.s
@@ -858,10 +865,11 @@ my-app/
 ├── database/
 │   ├── migrations/
 │   └── seeders/
-├── docker/dev.Dockerfile          # the toolchain image: binutils, make, curl, bash
+├── docker/dev.Dockerfile          # the toolchain image: binutils, make, curl, bash, sqlite3
 ├── framework/                     # what vendor/laravel would be, in AArch64
 │   ├── include/laravel.inc        # the service container, as macros
 │   └── src/                       # Console, Database, Foundation, Http, Routing, Session, Support, View
+│       └── Database/SQLite/       # the SQLite driver: pager, b-trees, records, connection
 ├── resources/views/               # *.blade.html, embedded with .incbin
 ├── routes/
 │   ├── web.s
