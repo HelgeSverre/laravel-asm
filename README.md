@@ -1069,7 +1069,7 @@ Welcome to laravel-asm. Your account is ready.
 
 ### Testing Queues
 
-On Graviton4, with the flat-file driver and one CPU, `POST /api/users`, which creates a user and queues `SendWelcomeEmail`, serves 28,365 requests per second at a median of 2.24 ms. Dispatching a job writes one file and does not wait for a worker.
+On Graviton4, with the flat-file driver and one CPU, `POST /api/users`, which creates a user and queues `SendWelcomeEmail`, serves 28,001 requests per second at a median of 2.25 ms. Dispatching a job writes one file and does not wait for a worker. One `queue:work --stop-when-empty` worker on one CPU then runs all 20,000 jobs, each writing its mail to `storage/logs/mail.log`, in 0.93 seconds, starting its container included. A worker reads the queue directory once per batch of up to 4,096 jobs and claims them in order, so a long queue costs nothing extra per job.
 
 `tests/Feature/QueueTest.sh` runs real workers against the running application. Among other things, it checks that four workers sharing 200 jobs run each job exactly once, that a worker sent `SIGTERM` in the middle of a job finishes the job before it exits, that a worker waiting on `inotify` starts a new job within a second of its dispatch, and that a job which faults on a real `SIGSEGV` fails without stopping its worker.
 
