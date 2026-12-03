@@ -106,7 +106,10 @@ record_meta() {
             echo "host_memory_gib=$(($(sysctl -n hw.memsize) / 1073741824))"
             echo "host_os=macOS $(sw_vers -productVersion)"
         else
-            echo "host_cpu=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1)"
+            # arm64 /proc/cpuinfo has no model name; lscpu knows it (Neoverse-V2 on Graviton4)
+            echo "host_cpu=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1 | grep . ||
+                lscpu 2>/dev/null | sed -n 's/^Model name:[[:space:]]*//p' | head -1)"
+            [ -r /sys/devices/virtual/dmi/id/product_name ] && echo "host_instance=$(cat /sys/devices/virtual/dmi/id/product_name)"
             echo "host_cores=$(nproc)"
             echo "host_memory_gib=$(awk '/MemTotal/ { printf "%d", $2 / 1048576 }' /proc/meminfo)"
             echo "host_os=$(uname -sr)"
