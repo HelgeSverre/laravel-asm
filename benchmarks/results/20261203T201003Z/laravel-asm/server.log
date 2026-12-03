@@ -1,0 +1,9 @@
+
+   INFO  Server running on [http://localhost:8000] with 64 workers.
+
+  Press Ctrl+C to stop the server
+
+
+   ERROR  Command "migrate:fresh" is not defined.
+
+entrypoint: `armtisan migrate:fresh --seed` failed; serving anyway
