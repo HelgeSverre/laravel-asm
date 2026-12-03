@@ -169,6 +169,55 @@ test_a_waiting_worker_picks_up_a_new_job_within_a_second() {
     assert_equals 1 "$(mails_to 'Ina Notify')"
 }
 
+mail_order() { # mail_order FILE: who the mails in FILE went to, in order, first names only
+    grep -o '^To: [A-Za-z]*' "$1" | paste -sd' ' -
+}
+
+test_a_job_on_a_queue_with_more_priority_goes_before_the_rest_of_the_batch() {
+    fresh_queue
+    local i ids=() w
+    for i in 1 2 3; do
+        create_user "Lowe+$i" "lowe$i%40example.com"
+        ids+=("$USER_ID")
+    done
+    create_user 'Hugh+High' 'hugh%40example.com'
+    artisan queue:clear >/dev/null
+    for i in "${ids[@]}"; do artisan mail:welcome "$i" --queue=low >/dev/null; done
+    mkfifo "$MAIL_LOG"
+    rm -f "$WORK/order.out"
+    "$BIN" queue:work --queue=high,low --stop-when-empty >"$WORK/worker.log" 2>&1 &
+    w=$!
+    wait_reserved 1
+    sleep 0.2                                           # the first low job is writing its mail
+    artisan mail:welcome "$USER_ID" --queue=high >/dev/null
+    for i in 1 2 3 4; do timeout 5 cat "$MAIL_LOG" >>"$WORK/order.out"; done
+    wait_exit $w 5
+    rm -f "$MAIL_LOG"
+    assert_equals 'To: Lowe To: Hugh To: Lowe To: Lowe' "$(mail_order "$WORK/order.out")"
+}
+
+test_a_delayed_job_that_falls_due_goes_before_jobs_dispatched_after_it() {
+    fresh_queue
+    local i ids=() w
+    for i in Dee Ann Ben Cyd; do
+        create_user "$i" "${i,,}%40example.com"
+        ids+=("$USER_ID")
+    done
+    artisan queue:clear >/dev/null
+    artisan mail:welcome "${ids[0]}" --delay=1 >/dev/null
+    for i in 1 2 3; do artisan mail:welcome "${ids[$i]}" >/dev/null; done
+    mkfifo "$MAIL_LOG"
+    rm -f "$WORK/order.out"
+    "$BIN" queue:work --stop-when-empty >"$WORK/worker.log" 2>&1 &
+    w=$!
+    wait_reserved 1
+    sleep 1.2                                           # Dee's job falls due while Ann's runs
+    for i in 1 2 3 4; do timeout 5 cat "$MAIL_LOG" >>"$WORK/order.out"; done
+    wait_exit $w 5
+    rm -f "$MAIL_LOG"
+    assert_equals 'To: Ann To: Dee To: Ben To: Cyd' "$(mail_order "$WORK/order.out")"
+}
+
 test_named_queues_are_worked_in_the_order_given() {
     fresh_queue
     local low high out
@@ -463,5 +512,36 @@ test_make_job_writes_a_job_that_assembles() {
     assert_contains "$out" ' ProcessPodcast_handle'
     out=$(bash "$dir/armtisan" make:job ProcessPodcast 2>&1 | plain)
     assert_contains "$out" 'ERROR  app/Jobs/ProcessPodcast.s already exists.'
+    rm -rf "$dir"
+}
+
+test_one_worker_drains_8000_jobs_without_a_scan_per_job() {
+    local dir i t0 elapsed server
+    dir=$(mktemp -d)                                    # an app of its own: 8,000 users stay out of the other tests
+    mkdir -p "$dir/storage/database" "$dir/storage/framework/sessions" "$dir/storage/logs"
+    printf 'APP_NAME=laravel-asm\nAPP_ENV=testing\nWORKERS=2\n' >"$dir/.env"
+    (cd "$dir" && "$BIN" migrate:fresh >/dev/null 2>&1)
+    (cd "$dir" && PORT=8091 exec "$BIN" serve >/dev/null 2>&1) &
+    server=$!
+    for _ in $(seq 50); do
+        curl -s -o /dev/null http://127.0.0.1:8091/up && break
+        sleep 0.05
+    done
+    for i in $(seq 8000); do
+        [ "$i" = 1 ] || echo next
+        printf 'url = "http://127.0.0.1:8091/api/users"\ndata = "name=Bulk+%d&email=bulk%d%%40example.com"\noutput = "/dev/null"\n' \
+            "$i" "$i"
+    done >"$dir/curl.cfg"
+    curl -s --parallel --parallel-max 16 -K "$dir/curl.cfg"
+    kill "$server"
+    wait "$server" 2>/dev/null
+    assert_equals 8000 "$(find "$dir/$QDIR/jobs" -type f | wc -l | tr -d ' ')"
+    t0=$(now_ms)
+    (cd "$dir" && "$BIN" queue:work --stop-when-empty >"$dir/worker.log")
+    elapsed=$(($(now_ms) - t0))
+    assert_equals 8000 "$(grep -c 'DONE' "$dir/worker.log")"
+    assert_equals 8000 "$(grep -c '^To: Bulk ' "$dir/$MAIL_LOG")"
+    # Scanning jobs/ for every claim made this quadratic: over 5 s on a laptop, longer on Graviton.
+    [ "$elapsed" -lt 2000 ] || fail "one worker took ${elapsed}ms to run 8,000 jobs"
     rm -rf "$dir"
 }

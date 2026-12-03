@@ -96,7 +96,8 @@ test_a_slot_holding_another_id_is_not_found() {
     post /api/users -d 'name=Moved&email=moved@example.com'
     local r
     r=$(grep -o '"id":[0-9]*' <<< "$BODY" | cut -d: -f2)
-    patch_db $(( (r - 1) * $(record_size "$r") + 8 )) '\377\000\000\000\000\000\000\000'   # REC_id = 255
+    # REC_id = 2^32 - 1, which no request asks for (255 was the new user's own id once 254 existed)
+    patch_db $(( (r - 1) * $(record_size "$r") + 8 )) '\377\377\377\377\000\000\000\000'
     get "/api/users/$r"
     assert_status 404
 }
