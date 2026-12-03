@@ -65,9 +65,11 @@ We agree, so we removed the language. Laravel for AArch64 is a static Linux ELF 
 - 🗄️ **Eloquent** over fixed-width record files or a SQLite database (the file format, implemented in assembly), with migrations, seeders, `findOrFail`, soft deletes and Laravel's JSON serialization.
 - 🔪 **Blade**, with layouts, sections, loops, conditionals, `@csrf`, `@error` and HTML escaping done sixteen bytes at a time with NEON.
 - 🔐 **Sessions and CSRF protection** backed by `getrandom(2)` and a constant-time compare.
+- 🔑 **Authentication**: registration, login, logout and a guarded dashboard, with bcrypt, session regeneration and login throttling.
+- 📬 **Queues**: jobs dispatched to a file-backed queue and run by `queue:work`, with delays, retries, backoff and failed-job commands.
 - ✅ **Validation** through form requests, with JSON error bags for APIs and `back()->withErrors()->withInput()` for the web.
 - 💥 **`abort(404)`** compiled to `udf #404`, and **`dd()`** compiled to `brk #0xdd`, with a symbolized backtrace.
-- 🧰 **Armtisan**, a console with `serve`, `migrate`, `route:list`, `make:*`, `test`, `lint`, `about` and `benchmark`.
+- 🧰 **Armtisan**, a console with `serve`, `migrate`, `route:list`, `make:*`, `queue:work`, `test`, `lint`, `about` and `benchmark`.
 
 ## Why AArch64?
 
@@ -1093,6 +1095,9 @@ Welcome to laravel-asm. Your account is ready.
 | `./armtisan make:controller Name`                          | Write `app/Http/Controllers/Name.s` from `stubs/`                   |
 | `./armtisan make:middleware Name`                          | Write `app/Http/Middleware/Name.s`                                  |
 | `./armtisan make:model Name`                               | Write `app/Models/Name.s`                                           |
+| `./armtisan make:job Name`                                 | Write `app/Jobs/Name.s`                                             |
+| `./armtisan queue:work [--queue=a,b] [--tries=N] [--once]` | Run queued jobs (see [Queues](#queues))                             |
+| `./armtisan queue:failed`, `queue:retry`, `queue:forget`, `queue:flush`, `queue:clear` | Manage failed and waiting jobs                 |
 | `./armtisan test [filter]`                                 | Run the feature suite against the real binary                       |
 | `./armtisan lint`                                          | Pint for assembly (see below)                                       |
 | `./armtisan about`                                         | Read your CPU's ID registers and decode them with Arm's own field names |
@@ -1237,17 +1242,19 @@ A worker runs one request at a time, so `request` and `response` are each a fixe
 my-app/
 ├── .github/workflows/tests.yml    # CI: build, lint and the suite on AArch64, per driver
 ├── app/
+│   ├── Console/Commands/          # your armtisan commands
 │   ├── Http/
 │   │   ├── Controllers/           # *.s
 │   │   ├── Middleware/
 │   │   ├── Requests/              # form requests
 │   │   └── Kernel.s               # global middleware and middleware groups
+│   ├── Jobs/                      # queued jobs
 │   └── Models/                    # the schema is the struct
 ├── benchmarks/                    # ./armtisan benchmark
 ├── database/
 │   ├── migrations/
 │   └── seeders/
-├── docker/dev.Dockerfile          # the toolchain image: binutils, make, curl, bash, sqlite3
+├── docker/dev.Dockerfile          # the toolchain image: binutils, make, curl, bash, sqlite3, htpasswd
 ├── framework/                     # what vendor/laravel would be, in AArch64
 │   ├── include/laravel.inc        # the service container, as macros
 │   └── src/                       # Console, Database, Foundation, Http, Routing, Session, Support, View
