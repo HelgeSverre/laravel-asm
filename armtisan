@@ -7,7 +7,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-IMAGE=laravel-asm-dev
+# The tag carries a checksum of the Dockerfile, so a changed toolchain is rebuilt, never reused stale.
+# DEV_IMAGE: build a variant under another tag.
+IMAGE=${DEV_IMAGE:-laravel-asm-dev:$(cksum < docker/dev.Dockerfile | cut -d" " -f1)}
 PORT=${APP_PORT:-8000}
 IMAGE=$IMAGE:$(cksum < docker/dev.Dockerfile | cut -d' ' -f1)   # a new tag whenever the toolchain changes
 
@@ -59,7 +61,7 @@ case "${1:-list}" in
         ;;
     test)
         build
-        dev "$IMAGE" bash tests/run.sh "${@:2}"
+        dev ${DB_CONNECTION:+-e DB_CONNECTION="$DB_CONNECTION"} "$IMAGE" bash tests/run.sh "${@:2}"
         ;;
     lint)
         build

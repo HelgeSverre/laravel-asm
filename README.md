@@ -9,8 +9,8 @@
 <img src="https://img.shields.io/badge/libc-none-lightgrey?style=flat-square" alt="libc: none">
 <img src="https://img.shields.io/badge/runtime-none-lightgrey?style=flat-square" alt="runtime: none">
 <img src="https://img.shields.io/badge/build-95%20ms-success?style=flat-square" alt="build: 95 ms">
-<img src="https://img.shields.io/badge/tests-82%20passing-success?style=flat-square" alt="tests: 82 passing">
-<img src="https://img.shields.io/badge/%2Fapi%2Fusers%2F1-3.3%C3%97%20Laravel%20Rust-ff2d20?style=flat-square" alt="/api/users/1: 3.3× Laravel Rust">
+<a href="https://github.com/HelgeSverre/laravel-asm/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/HelgeSverre/laravel-asm/tests.yml?branch=main&style=flat-square&label=tests" alt="tests"></a>
+<img src="https://img.shields.io/badge/%2Fapi%2Fusers%2F1-5.4%C3%97%20Laravel%20Rust-ff2d20?style=flat-square" alt="/api/users/1: 5.4× Laravel Rust">
 <img src="https://img.shields.io/badge/instructions-32%20bits%20each-ff2d20?style=flat-square" alt="instructions: 32 bits each">
 <img src="https://img.shields.io/badge/PAC-signed%20returns-orange?style=flat-square" alt="PAC: signed returns">
 <img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="license: MIT">
@@ -32,13 +32,13 @@
 
 <table>
 <tr><th></th><th>Laravel for AArch64</th><th>Laravel Rust</th><th>Laravel Go</th><th>Laravel (PHP, Octane)</th></tr>
-<tr><td><code>GET /api/users/1</code></td><td>🏆 <b>168,615 req/s</b></td><td>51,004 req/s</td><td>17,340 req/s</td><td>1,818 req/s</td></tr>
-<tr><td><code>GET /up</code></td><td>216,181 req/s</td><td>🏆 <b>229,412 req/s</b></td><td>70,834 req/s</td><td>2,198 req/s</td></tr>
-<tr><td>Peak memory</td><td>🏆 <b>3.5 MiB</b></td><td>45.2 MiB</td><td>20.9 MiB</td><td>178.4 MiB</td></tr>
-<tr><td>Docker image</td><td>🏆 <b>399 KB</b></td><td>195 MB</td><td>182 MB</td><td>1.00 GB</td></tr>
+<tr><td><code>GET /api/users/1</code></td><td>🏆 <b>103,426 req/s</b></td><td>19,317 req/s</td><td>9,302 req/s</td><td>924 req/s</td></tr>
+<tr><td><code>GET /up</code></td><td>🏆 <b>157,780 req/s</b></td><td>71,340 req/s</td><td>37,595 req/s</td><td>1,218 req/s</td></tr>
+<tr><td>Peak memory</td><td>🏆 <b>2.2 MiB</b></td><td>32.0 MiB</td><td>13.1 MiB</td><td>126.3 MiB</td></tr>
+<tr><td>Docker image</td><td>🏆 <b>606 KB</b></td><td>195 MB</td><td>182 MB</td><td>1.01 GB</td></tr>
 </table>
 
-<sub>One CPU and 1 GB per server, 64 keep-alive connections, median of three 15-second runs, on an M2 Max. <a href="#performance">Full benchmark</a> · Run it yourself: <code>./armtisan benchmark</code></sub>
+<sub>One CPU and 1 GB per server, 64 keep-alive connections, median of three 15-second runs, on AWS Graviton4 (EC2 c8g.4xlarge). <a href="#performance">Full benchmark</a> · Run it yourself: <code>./armtisan benchmark</code></sub>
 
 </div>
 
@@ -61,7 +61,7 @@ We agree, so we removed the language. Laravel for AArch64 is a static Linux ELF 
 
 - 🛣️ **Expressive routing** with `{parameters}`, named routes and middleware groups, registered at link time.
 - 🧅 **Middleware** that really is an onion: every layer is a stack frame.
-- 🗄️ **Eloquent** over fixed-width record files, with migrations, seeders, `findOrFail`, soft deletes and Laravel's JSON serialization.
+- 🗄️ **Eloquent** over fixed-width record files or a SQLite database (the file format, implemented in assembly), with migrations, seeders, `findOrFail`, soft deletes and Laravel's JSON serialization.
 - 🔪 **Blade**, with layouts, sections, loops, conditionals, `@csrf`, `@error` and HTML escaping done sixteen bytes at a time with NEON.
 - 🔐 **Sessions and CSRF protection** backed by `getrandom(2)` and a constant-time compare.
 - ✅ **Validation** through form requests, with JSON error bags for APIs and `back()->withErrors()->withInput()` for the web.
@@ -79,7 +79,7 @@ We agree, so we removed the language. Laravel for AArch64 is a static Linux ELF 
 | ------------------ | --------------------- | ------------------------ | ------------------------------------------ |
 | Memory management  | Garbage collector     | Ownership and borrowing  | **A per-request arena, reset after each request** |
 | Cold build         | 27 s                  | 180.5 s                  | **95 ms**                                  |
-| Deployed artifact  | Interpreter and source | Compiled binary         | **302 KB static binary**, of which 35 KB is code |
+| Deployed artifact  | Interpreter and source | Compiled binary         | **453 KB static binary**, of which 36 KB is code |
 
 <sub>PHP and Rust: median published Laravel Cloud build times. AArch64: a clean `make` in the dev container on an M2 Max. Most of the rest of the binary is Arm's instruction set, embedded so `armtisan explain` can decode all 4,429 encodings.</sub>
 
@@ -136,6 +136,8 @@ All of the configuration lives in `.env`. The process environment wins over the 
 | `WORKERS`   | one per CPU   | Worker processes, at most 1,024. Each is an `epoll` event loop serving up to 1,024 connections. |
 | `REQUEST_TIMEOUT` | `10`    | Seconds a client has to deliver a whole request. One that trickles in gets a `408`.           |
 | `SESSION_LOTTERY` | `2`     | Requests in a hundred that sweep expired session files: Laravel's `[2, 100]` lottery.         |
+| `DB_CONNECTION` | (unset) | Unset: one file of fixed-width records per table. `sqlite`: every table in one SQLite database. See [SQLite](#sqlite). |
+| `DB_DATABASE` | `storage/database/database.sqlite` | The SQLite database file, used when `DB_CONNECTION=sqlite`. |
 
 ### Next Steps
 
@@ -541,7 +543,7 @@ The schema is the struct:
 
 Every model gets `id`, `created_at` and `updated_at` for free. Field types are `INT`, `STRING` (with a size in bytes) and `TIMESTAMP`. The macros define `User_SIZE`, an offset per field (`User_name`, `User_email`) and the descriptor `User_model`. Include the model file wherever you use it: its tables are emitted in a COMDAT group, so the linker keeps exactly one copy. `./armtisan make:model Post` writes the skeleton.
 
-Each table is one file of fixed-width records in `storage/database/`. Record *n* lives at byte `n × User_SIZE`, so `find()` is a single `pread`, `all()` is a single `read`, and writes take an `flock`.
+By default, each table is one file of fixed-width records in `storage/database/`; with `DB_CONNECTION=sqlite` the same models live in a SQLite database instead (see [SQLite](#sqlite)). Record *n* lives at byte `n × User_SIZE`, so `find()` is a single `pread` on a file each worker keeps open, `all()` is a single `read`, and writes take an `flock`. A kept file that `migrate:fresh` has since deleted is noticed (it has no links left) and opened again.
 
 #### Retrieving Models
 
@@ -617,6 +619,83 @@ fn DatabaseSeeder_run
 
 Factories are macros. You may find that you prefer it.
 
+### SQLite
+
+By default each table is a file of fixed-width records. Set `DB_CONNECTION=sqlite` to keep every table in one SQLite database instead:
+
+```ini
+DB_CONNECTION=sqlite
+DB_DATABASE=storage/database/database.sqlite
+```
+
+`DB_DATABASE` is optional and defaults to `storage/database/database.sqlite`. A relative path is resolved against the directory the binary runs in. Both settings come from the environment or from `.env`, and the environment takes precedence. Models, controllers and the Eloquent calls above do not change: the driver converts between SQLite rows and each model's struct.
+
+`./armtisan migrate` creates the database file if it does not exist, then creates each model's table with the SQL that Laravel's schema builder writes for `id()`, `string()` and `timestamps()`:
+
+```sql
+CREATE TABLE "users" ("id" integer primary key not null, "name" varchar not null, "email" varchar not null, "created_at" datetime, "updated_at" datetime)
+```
+
+`id` is an alias for the rowid, and new rows take the largest rowid plus one. Timestamps are stored as UTC text in `Y-m-d H:i:s` format, the way Laravel stores them. `delete()` removes the row. `migrate:fresh` drops every table and index in the database, moves their pages to the freelist and runs the migrations again.
+
+The driver implements the SQLite file format directly, without the SQLite library. The database is an ordinary SQLite 3 file that the `sqlite3` CLI and other SQLite clients can read and write while the application is running:
+
+```bash
+sqlite3 storage/database/database.sqlite 'SELECT id, name, created_at FROM users'
+sqlite3 storage/database/database.sqlite "INSERT INTO users (name, email, created_at, updated_at)
+    VALUES ('Sophie Wilson', 'sophie@example.com', datetime('now'), datetime('now'))"
+```
+
+Rows inserted by another client appear in `User::all()` and `User::find()`. Text longer than its field is cut to the field's size, and a `NULL` timestamp is `null` in JSON and blank in Blade. A timestamp stored as an integer is read as Unix seconds.
+
+#### What the Driver Supports
+
+| Area            | Support                                                                                                     |
+| --------------- | ----------------------------------------------------------------------------------------------------------- |
+| Pages           | Page sizes from 512 to 65536 bytes are read and written. New databases use 4096-byte pages.                  |
+| Table b-trees   | Leaf and interior pages, splits at any depth with the root page kept in place, and deletes that remove the cell, free empty pages and rebalance interior pages. |
+| Overflow pages  | Read, and freed when their row is deleted. Rows that the driver writes must fit in half a page.             |
+| Freelist        | Freed pages are added to the freelist and reused before the file grows.                                      |
+| Header          | The change counter, version-valid-for number, database size and schema cookie are updated on every write.   |
+| Locking         | SQLite's locking protocol: `fcntl` byte-range locks on the lock-byte page for `SHARED`, `RESERVED`, `PENDING` and `EXCLUSIVE`. A busy database is retried for five seconds. |
+| Rollback journal | The original pages are written to `<database>-journal` and synced before the database file is changed. Deleting the journal commits the transaction. A hot journal left by a crashed writer, whether this application or another client, is rolled back on the next open. |
+
+Every Eloquent call is its own transaction. Reads hold a `SHARED` lock while they run. Writes take `RESERVED`, write the journal, then take `EXCLUSIVE` while the database pages are written.
+
+#### Limitations
+
+- There is no SQL parser. The driver serves the Eloquent calls listed above (`find`, `findOrFail`, `all`, `count`, `create`, `save` and `delete`) and the `migrate`, `migrate:fresh` and `db:seed` commands.
+- A model's fields must be its table's columns, in the same order. The migration creates them that way.
+- Indexes are not maintained. Writes to a table that has an index are refused with a 500, while reads still work. Triggers do not fire.
+- Databases in WAL mode are refused (run `PRAGMA journal_mode=DELETE` to convert one), and databases with `auto_vacuum` enabled are read-only.
+- A row written by the driver must fit in half a page, which is 2 KiB with 4096-byte pages. Larger rows written by other clients are read through their overflow pages.
+- The journal is synced once before the database file is written, and the database is synced before the journal is deleted. SQLite's default, `synchronous=FULL`, syncs the journal twice.
+- One write transaction can touch at most 2,048 pages (16 MiB of page buffers). A transaction that needs more is a `507`.
+
+#### Errors
+
+| Situation                                  | Response                                                                                                 |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| The database file does not exist           | `500`: Database file at path [storage/database/database.sqlite] does not exist. Ensure this is an absolute path to the database. |
+| The table does not exist                   | `500`: SQLSTATE[HY000]: General error: 1 no such table: users. Did you run \`armtisan migrate\`?           |
+| Another connection holds the lock for more than five seconds | `500`: SQLSTATE[HY000]: General error: 5 database is locked                            |
+| The file is not a valid database           | `500`: SQLSTATE[HY000]: General error: 11 database disk image is malformed                                |
+| A row is missing                           | `404`, as with the default driver                                                                        |
+
+As with every `500`, the message is shown only when `APP_DEBUG` is true. Console commands print it with the error.
+
+#### Testing Against SQLite
+
+```bash
+DB_CONNECTION=sqlite ./armtisan test
+```
+
+This runs the whole suite against SQLite. The three tests that edit `users.db` byte by byte are skipped. `tests/Feature/SqliteTest.sh` runs with either setting: it starts its own instance with `DB_CONNECTION=sqlite` and checks each database the driver writes with the `sqlite3` CLI, using `PRAGMA integrity_check`. It covers 20,000 inserts to a b-tree three levels deep, deletes spread across thousands of pages, a 512-byte-page database grown four levels deep and emptied again, `sqlite3` and the application writing at the same time, and hot journals left by a killed `sqlite3` and by a killed application.
+
+Setting `DB_TEST_CRASH=1` makes a write transaction kill its own process right after it writes its first database page, which leaves a hot journal behind. The suite uses it to check that both `sqlite3` and the driver roll such a transaction back.
+
+The driver lives in `framework/src/Database/SQLite/`: `Pager.s` handles the file, locks, page cache, freelist and journal, `BTree.s` the table b-trees, `Record.s` the record format and the conversion to and from structs, and `Connection.s` the schema and the Eloquent entry points.
+
 ---
 
 ## Armtisan Console
@@ -667,9 +746,12 @@ fn HelloCommand_handle
 ## Testing
 
 ```bash
-./armtisan test             # everything
-./armtisan test csrf        # only the tests whose name contains "csrf"
+./armtisan test                          # everything
+./armtisan test csrf                     # only the tests whose name contains "csrf"
+DB_CONNECTION=sqlite ./armtisan test     # everything, against SQLite
 ```
+
+GitHub Actions runs the build, the linter and the suite on every push and pull request, once per database driver, on native AArch64 runners ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)).
 
 The suite in `tests/Feature/` is plain Bash. The runner creates a scratch storage directory, runs `migrate:fresh --seed`, boots the real binary with four workers and sends real HTTP requests with `curl`. Nothing is mocked. A test is a function whose name starts with `test_`:
 
@@ -691,7 +773,7 @@ test_posting_without_a_token_is_419() {
 | `assert_see`, `assert_dont_see`, `assert_body_is`   |                                                                          |
 | `assert_equals`, `assert_contains`, `fail`          |                                                                          |
 
-The suite has 82 tests covering the HTTP layer (keep-alive, pipelining, `HEAD`, malformed requests), the JSON API, Blade and the web screens, sessions and CSRF, and the console commands. `SecurityTest.sh` holds a regression for every finding of an adversarial review: request smuggling, header injection, slowloris, records forged inside other records, a shutdown that signalled the wrong process group. Each of those tests fails on the code it was written against.
+The suite covers the HTTP layer (keep-alive, pipelining, `HEAD`, malformed requests), the JSON API, Blade and the web screens, sessions and CSRF, and the console commands. `SecurityTest.sh` holds a regression for every finding of an adversarial review: request smuggling, header injection, slowloris, records forged inside other records, a shutdown that signalled the wrong process group. Each of those tests fails on the code it was written against.
 
 ---
 
@@ -702,27 +784,27 @@ Every framework gets the same box: one CPU and 1 GB of memory in its own contain
 <!-- BENCHMARK-RESULTS -->
 | Framework                           | Endpoint        | Requests / sec | p50      | p99      | Peak memory |
 | ----------------------------------- | --------------- | -------------: | -------: | -------: | ----------: |
-| **Laravel for AArch64**             | `/api/users/1`  | **168,615**    | 0.35 ms  | 0.85 ms  | **3.3 MiB** |
-| Laravel Rust                        | `/api/users/1`  | 51,004         | 1.17 ms  | 2.63 ms  | 45.2 MiB    |
-| Laravel Go                          | `/api/users/1`  | 17,340         | 3.30 ms  | 8.53 ms  | 20.9 MiB    |
-| Laravel (PHP, Octane + FrankenPHP)  | `/api/users/1`  | 1,818          | 33.26 ms | 80.22 ms | 177.5 MiB   |
-| Laravel for AArch64                 | `/up`           | 216,181        | 0.25 ms  | 0.78 ms  | **3.5 MiB** |
-| Laravel Rust                        | `/up`           | **229,412**    | 0.27 ms  | 0.44 ms  | 31.6 MiB    |
-| Laravel Go                          | `/up`           | 70,834         | 0.81 ms  | 2.96 ms  | 11.3 MiB    |
-| Laravel (PHP, Octane + FrankenPHP)  | `/up`           | 2,198          | 27.66 ms | 72.37 ms | 178.4 MiB   |
+| **Laravel for AArch64**             | `/api/users/1`  | **103,426**    | 0.60 ms  | 1.19 ms  | **2.0 MiB** |
+| Laravel Rust                        | `/api/users/1`  | 19,317         | 3.29 ms  | 3.52 ms  | 32.0 MiB    |
+| Laravel Go                          | `/api/users/1`  | 9,302          | 6.40 ms  | 8.82 ms  | 13.1 MiB    |
+| Laravel (PHP, Octane + FrankenPHP)  | `/api/users/1`  | 924            | 68.50 ms | 93.83 ms | 126.3 MiB   |
+| **Laravel for AArch64**             | `/up`           | **157,780**    | 0.39 ms  | 0.78 ms  | **2.2 MiB** |
+| Laravel Rust                        | `/up`           | 71,340         | 0.91 ms  | 1.00 ms  | 18.2 MiB    |
+| Laravel Go                          | `/up`           | 37,595         | 1.69 ms  | 4.05 ms  | 9.7 MiB     |
+| Laravel (PHP, Octane + FrankenPHP)  | `/up`           | 1,218          | 52.81 ms | 76.21 ms | 120.6 MiB   |
 
-<sub>Run `20261203T204647Z`, commit `eab040b`. Every row from the same run.</sub>
+<sub>Run [`20261203T213116Z`](benchmarks/results/20261203T213116Z/), commit `92fe1db`, on an EC2 c8g.4xlarge (Graviton4, Neoverse-V2). Every row from the same run; no request failed.</sub>
 <!-- /BENCHMARK-RESULTS -->
 
-On `/api/users/1`, the route that reads a database, Laravel for AArch64 serves 3.3 times as many requests as Laravel Rust, at under a third of the latency, in under a tenth of the memory.
+On `/api/users/1`, the route that reads a database, Laravel for AArch64 serves 5.4 times as many requests as Laravel Rust, at under a fifth of the median latency, in a sixteenth of the memory.
 
-On `/up`, Laravel Rust is ahead by 6% and has the better tail latency. The two trade places on `/up` between runs: an earlier run of this harness measured 253,948 requests per second against 231,728 for Rust. `/up` does almost no work in either framework, so it measures the kernel's network path more than the framework, and there Laravel Rust's single `epoll` thread pays less per request than a prefork worker that is woken for every request.
+On `/up` it serves 2.2 times as many. `/up` does almost no work in any of these frameworks, so it mostly measures what each pays per request on the way through the kernel. Each worker is an `epoll` loop that, under load, reads, routes and writes without ever sleeping, so a request costs a `read`, a `writev` and a share of one `epoll_pwait`, and no context switch. The server was prefork until this run: one process per connection, woken for every request. On the same instance that version lost `/up` to Laravel Rust, 45,378 requests per second against 65,529 ([run `20261203T210710Z`](benchmarks/results/20261203T210710Z/)); the event loop is 3.5 times as fast.
 
 Caveats:
 
 - Our users route reads a fixed-width file; the others query SQLite.
 - `/up` does different work in every framework.
-- These numbers come from OrbStack's VM on an Apple M2 Max, not from Graviton, and they are not comparable with Laravel's published ones (a 20-minute k6 ramp capped at 2,000 requests per second).
+- Each server gets one pinned vCPU of a 16-vCPU instance, and the load generator runs on four others over the Docker bridge. Laravel's published benchmark used a 1-vCPU instance and a 20-minute k6 ramp capped at 2,000 requests per second across the network, so its numbers are not comparable with these.
 
 The harness, its images and every raw number live in [`benchmarks/`](benchmarks/). Each run writes [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md); nothing in it is typed in by hand.
 
@@ -771,6 +853,7 @@ A worker runs one request at a time, so `request` and `response` are each a fixe
 
 ```
 my-app/
+├── .github/workflows/tests.yml    # CI: build, lint and the suite on AArch64, per driver
 ├── app/
 │   ├── Http/
 │   │   ├── Controllers/           # *.s
@@ -782,10 +865,11 @@ my-app/
 ├── database/
 │   ├── migrations/
 │   └── seeders/
-├── docker/dev.Dockerfile          # the toolchain image: binutils, make, curl, bash
+├── docker/dev.Dockerfile          # the toolchain image: binutils, make, curl, bash, sqlite3
 ├── framework/                     # what vendor/laravel would be, in AArch64
 │   ├── include/laravel.inc        # the service container, as macros
 │   └── src/                       # Console, Database, Foundation, Http, Routing, Session, Support, View
+│       └── Database/SQLite/       # the SQLite driver: pager, b-trees, records, connection
 ├── resources/views/               # *.blade.html, embedded with .incbin
 ├── routes/
 │   ├── web.s
@@ -815,7 +899,7 @@ Laravel for AArch64 is in **early development**.
 | `udf #404`, `brk #0xdd`                    | ✅ Shipped             |
 | `armtisan lint`                            | ✅ Shipped             |
 | `epoll` event loop                         | ✅ Shipped             |
-| SQLite driver                              | 🚧 In progress         |
+| SQLite driver                              | ✅ Shipped             |
 | Branch Target Identification route guards  | 🗓️ Planned             |
 | Authentication                             | 🗓️ Planned             |
 | Queues                                     | 🗓️ Planned             |

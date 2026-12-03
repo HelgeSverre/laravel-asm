@@ -1,0 +1,7 @@
+php=8.5.13
+frankenphp=FrankenPHP v1.14.1 PHP 8.5.13 Caddy v2.11.9 h1:bhZtcRKQOq0fuLvEgCdPYvUxXyGn9kzjG4lh2332DTE=
+laravel_framework=v13.45.0
+laravel_octane=v2.26.0
+php_ini=php.ini-production
+opcache=loaded
+composer=Composer version 2.11.3 2026-11-24 10:14:18

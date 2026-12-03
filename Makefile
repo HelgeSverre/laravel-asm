@@ -8,7 +8,7 @@ ASFLAGS ?= -I .
 
 SRCS  := $(shell find framework/src app routes database -name '*.s' | sort)
 OBJS  := $(SRCS:%.s=build/obj/%.o)
-DEPS  := framework/include/laravel.inc $(shell find app/Models -name '*.s')
+DEPS  := $(wildcard framework/include/*.inc) $(shell find app/Models -name '*.s')
 VIEWS := $(shell find resources/views -name '*.blade.html' | sort)
 
 all: build/armtisan

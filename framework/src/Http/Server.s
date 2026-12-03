@@ -284,6 +284,67 @@ fn cpu_count
 3:      cmp     x9, #1
         csinc   x0, x9, xzr, hs
         add     sp, sp, #128
+        str     x0, [sp, #-16]!
+        bl      cgroup_cpus             // a --cpus quota caps it, as Go's GOMAXPROCS does
+        ldr     x9, [sp], #16
+        cbz     x0, 4f
+        cmp     x0, x9
+        csel    x9, x0, x9, lo
+4:      mov     x0, x9
+        ret_fn
+
+// cgroup_cpus() -> x0 = ceil(quota / period) from /sys/fs/cgroup/cpu.max, or 0 for no limit
+fn cgroup_cpus
+        save    x19, x20
+        sub     sp, sp, #64
+        mov     x0, #AT_FDCWD
+        lit     x1, x2, "/sys/fs/cgroup/cpu.max\0"
+        mov     x2, #O_RDONLY
+        mov     x3, #0
+        syscall SYS_openat
+        mov     x19, #0
+        tbnz    x0, #63, 9f
+        mov     x20, x0
+        mov     x1, sp
+        mov     x2, #63
+        syscall SYS_read
+        mov     x9, x0
+        mov     x0, x20
+        syscall SYS_close
+        cmp     x9, #3
+        b.lt    9f
+        mov     x0, sp                  // "max 100000" or "150000 100000"
+        mov     x1, x9
+        mov     w2, #' '
+        bl      memchr
+        cmp     x0, #1
+        b.lt    9f
+        mov     x20, x0                 // where the period starts, less one
+        mov     x0, sp
+        mov     x1, x20
+        bl      dec_to_u64
+        cbz     x1, 9f                  // "max": no quota
+        mov     x19, x0
+        add     x0, sp, x20
+        add     x0, x0, #1
+        mov     x1, #0                  // the period: digits up to the newline
+1:      ldrb    w9, [x0, x1]
+        sub     w9, w9, #'0'
+        cmp     w9, #9
+        b.hi    2f
+        add     x1, x1, #1
+        b       1b
+2:      bl      dec_to_u64
+        cbz     x1, 8f
+        cbz     x0, 8f
+        add     x19, x19, x0
+        sub     x19, x19, #1
+        udiv    x19, x19, x0            // round up
+        b       9f
+8:      mov     x19, #0
+9:      mov     x0, x19
+        add     sp, sp, #64
+        restore x19, x20
         ret_fn
 
 // worker_main(): the event loop. Never returns. Callee-saved registers are ours to keep.

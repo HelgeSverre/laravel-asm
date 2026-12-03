@@ -1,0 +1,6 @@
+GET http://laravel-asm:8000/api/users/1
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 140
+X-Powered-By: AArch64
+
