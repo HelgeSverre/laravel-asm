@@ -474,7 +474,7 @@ kernel_middleware:
 .Lfn\@: .ascii  "\name"
 .Lfne\@:
         .popsection
-        .pushsection .data.rel.ro.model_\model, "aG", %progbits, model_\model, comdat
+        .pushsection .rodata.model_\model, "aG", %progbits, model_\model, comdat
         .quad   .Lfn\@, .Lfne\@ - .Lfn\@, \offset, \size, \type
         .popsection
         .endm
@@ -485,7 +485,7 @@ kernel_middleware:
         .set    \name\()_id, REC_id
         .set    \name\()_created_at, REC_created_at
         .set    \name\()_updated_at, REC_updated_at
-        .pushsection .data.rel.ro.model_\name, "aG", %progbits, model_\name, comdat
+        .pushsection .rodata.model_\name, "aG", %progbits, model_\name, comdat
         .balign 8
         .global \name\()_fields
 \name\()_fields:
@@ -506,6 +506,7 @@ kernel_middleware:
 
         .macro  field model, name, type, size=8
         .set    \model\()_\name, \model\()_SIZE
+        .set    \model\()_\name\()_SIZE, \size
         __field_entry \model, \name, FT_\type, \size, \model\()_\name
         .set    \model\()_SIZE, \model\()_SIZE + ((\size + 7) & ~7)
         .set    \model\()_NFIELDS, \model\()_NFIELDS + 1
@@ -523,6 +524,56 @@ kernel_middleware:
         .quad   \name\()_table, \name\()_table_end - \name\()_table
         .quad   \name\()_path, \name\()_SIZE, \name\()_NFIELDS, \name\()_fields
         .popsection
+        .endm
+
+// migration 2026_12_03_000000_create_users_table, User
+        .macro  migration name, model
+        .pushsection .rodata.lit, "a"
+.Lmn\@: .ascii  "\name"
+.Lmne\@:
+        .popsection
+        .pushsection migrations, "a"
+        .balign 8
+        .quad   .Lmn\@, .Lmne\@ - .Lmn\@, \model\()_model
+        .popsection
+        .endm
+
+// new User: x19 = a zeroed record (or another register: new User, x20)
+        .macro  new model, rec=x19
+        la      x0, \model\()_model
+        bl      model_new
+        mov     \rec, x0
+        .endm
+
+// set User, name, "Ada Lovelace": $user->name = 'Ada Lovelace'
+        .macro  set model, field, value, rec=x19
+        lit     x3, x4, "\value"
+        mov     x0, \rec
+        mov     x1, #\model\()_\field
+        mov     x2, #\model\()_\field\()_SIZE
+        bl      record_set
+        .endm
+
+// assign User, name: $user->name = (x3, x4)
+        .macro  assign model, field, rec=x19
+        mov     x0, \rec
+        mov     x1, #\model\()_\field
+        mov     x2, #\model\()_\field\()_SIZE
+        bl      record_set
+        .endm
+
+// create User: User::create($attributes), x0 = the new id
+        .macro  create model, rec=x19
+        la      x0, \model\()_model
+        mov     x1, \rec
+        bl      model_create
+        .endm
+
+// find_or_fail User: x0 = id in, x0 = record out (udf #404 when missing)
+        .macro  find_or_fail model
+        mov     x1, x0
+        la      x0, \model\()_model
+        bl      model_find_or_fail
         .endm
 
         .endif  // LARAVEL_INC

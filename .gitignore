@@ -4,3 +4,4 @@ storage/framework/sessions/*
 storage/logs/*
 !storage/**/.gitkeep
 .env
+.claude/
