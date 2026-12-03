@@ -53,7 +53,7 @@ case "${1:-list}" in
     serve)
         build
         printf '\n   \e[44;37m INFO \e[0m Open http://localhost:%s\n' "$PORT"
-        dev -p "127.0.0.1:$PORT:8000" "$IMAGE" build/armtisan serve
+        dev -e PORT=8000 -p "127.0.0.1:$PORT:8000" "$IMAGE" build/armtisan serve
         ;;
     test)
         build

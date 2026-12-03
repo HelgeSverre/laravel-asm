@@ -7,69 +7,173 @@
 <p>
 <img src="https://img.shields.io/badge/AArch64-hand--written-0091bd?style=flat-square" alt="AArch64: hand-written">
 <img src="https://img.shields.io/badge/libc-none-lightgrey?style=flat-square" alt="libc: none">
-<img src="https://img.shields.io/badge/build-95%20ms-success?style=flat-square" alt="Build: 95 ms">
+<img src="https://img.shields.io/badge/runtime-none-lightgrey?style=flat-square" alt="runtime: none">
+<img src="https://img.shields.io/badge/build-95%20ms-success?style=flat-square" alt="build: 95 ms">
+<img src="https://img.shields.io/badge/tests-52%20passing-success?style=flat-square" alt="tests: 52 passing">
+<img src="https://img.shields.io/badge/%2Fup-253%2C948%20req%2Fs-ff2d20?style=flat-square" alt="/up: 253,948 req/s">
+<img src="https://img.shields.io/badge/instructions-32%20bits%20each-ff2d20?style=flat-square" alt="instructions: 32 bits each">
 <img src="https://img.shields.io/badge/PAC-production%20feature-orange?style=flat-square" alt="PAC: production feature">
-<img src="https://img.shields.io/badge/instructions-32%20bits%20each-ff2d20?style=flat-square" alt="Instructions: 32 bits each">
-<img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT">
+<img src="https://img.shields.io/badge/understanding-optional-lightgrey?style=flat-square" alt="understanding: optional">
+<img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="license: MIT">
 </p>
 
 **Batteries included. Zero overhead. Zero safety.**
 
-[About](#about) ·
-[Why AArch64?](#why-aarch64) ·
-[A Taste](#a-taste-of-laravel-for-aarch64) ·
-[Getting Started](#getting-started) ·
+[About](#about-laravel-for-aarch64) ·
+[Installation](#installation) ·
+[The Basics](#the-basics) ·
+[Database](#database) ·
+[Armtisan](#armtisan-console) ·
+[Testing](#testing) ·
 [Performance](#performance) ·
-[Roadmap](#roadmap) ·
-[Contributing](#contributing)
+[Deployment](#deployment) ·
+[Roadmap](#roadmap)
 
-<br><br>
+<br>
 
-<!-- BENCHMARK-TABLE -->
+<table>
+<tr><th></th><th>Laravel for AArch64</th><th>Laravel Rust</th><th>Laravel Go</th><th>Laravel (PHP, Octane)</th></tr>
+<tr><td><code>GET /up</code></td><td>🏆 <b>253,948 req/s</b></td><td>231,728 req/s</td><td>79,621 req/s</td><td>2,396 req/s</td></tr>
+<tr><td>Peak memory</td><td>🏆 <b>2.6 MiB</b></td><td>31.2 MiB</td><td>25.9 MiB</td><td>175.9 MiB</td></tr>
+<tr><td>Docker image</td><td>🏆 <b>395 KB</b></td><td>195 MB</td><td>182 MB</td><td>1.00 GB</td></tr>
+<tr><td>Lines you will understand</td><td>0</td><td>Some</td><td>Some</td><td>Most</td></tr>
+</table>
+
+<sub>One CPU and 1 GB per server, 64 keep-alive connections, median of three 15-second runs, on an M2 Max. <a href="#performance">Full benchmark</a> · Run it yourself: <code>./armtisan benchmark</code></sub>
 
 </div>
 
 ---
 
 > [!IMPORTANT]
-> **Laravel for AArch64 is an unofficial, satirical project.** It is not affiliated with, endorsed by, or connected to Laravel or Laravel Holdings Inc. "Laravel" is used here purely for parody and commentary. Everything below the jokes is real: the server, the router, Blade, Eloquent, sessions and the tests run.
+> **Laravel for AArch64 is an unofficial, satirical project.** It is not affiliated with, endorsed by, or connected to Laravel or Laravel Holdings Inc. "Laravel" is used here purely for parody and commentary. Everything beneath the jokes is real: the server, the router, Blade, Eloquent, sessions and the test suite run, and the benchmark numbers are measured.
 
 ---
 
-## About
+## About Laravel for AArch64
+
+Laravel for AArch64 is a web application framework with expressive, elegant syntax and no runtime. We believe development must be an enjoyable and creative experience to be truly fulfilling, and we believe the most enjoyable experience is one with thirty-one general-purpose registers.
 
 Laravel now ships in Rust and in Go. The Rust announcement asked the right question:
 
 > If humans aren't writing code anymore … does it make sense to use languages that pay a measurable price to accommodate us humans?
 
-We agree, so we removed the language. Laravel for AArch64 is a web framework written by hand in AArch64 assembly: a static Linux ELF with no libc, no runtime and no allocator, talking to the kernel through `svc #0`. It has routing, middleware, controllers, Blade, Eloquent, migrations, seeders, sessions, CSRF protection, validation, `dd()` and a CLI called `armtisan`.
+We agree, so we removed the language. Laravel for AArch64 is a static Linux ELF written by hand in AArch64 assembly. It has no libc, no allocator and no garbage collector, and it speaks to the kernel through `svc #0`. Out of the box, it provides:
+
+- 🛣️ **Expressive routing** with `{parameters}`, named routes and middleware groups, registered at link time.
+- 🧅 **Middleware** that really is an onion: every layer is a stack frame.
+- 🗄️ **Eloquent** over fixed-width record files, with migrations, seeders, `findOrFail`, soft deletes and Laravel's JSON serialization.
+- 🔪 **Blade**, with layouts, sections, loops, conditionals, `@csrf`, `@error` and HTML escaping done sixteen bytes at a time with NEON.
+- 🔐 **Sessions and CSRF protection** backed by `getrandom(2)` and a constant-time compare.
+- ✅ **Validation** through form requests, with JSON error bags for APIs and `back()->withErrors()->withInput()` for the web.
+- 💥 **`abort(404)`** compiled to `udf #404`, and **`dd()`** compiled to `brk #0xdd`, with a symbolized backtrace.
+- 🧰 **Armtisan**, a console with `serve`, `migrate`, `route:list`, `make:*`, `test`, `lint`, `about` and `benchmark`.
 
 ## Why AArch64?
 
 The x86 editions of this joke both list ARM64 on their roadmaps. We found the sixty-four arms.
 
-- **Laravel Cloud runs on AWS Graviton.** Laravel's own 18x benchmark ran on one 1-vCPU Graviton instance. Your production target was always AArch64; we stopped pretending otherwise.
+- **Laravel Cloud runs on AWS Graviton.** Laravel's own Rust benchmark ran on a single Graviton vCPU. Your production target was always AArch64; we simply stopped pretending otherwise.
 - **Thirty-one general-purpose registers.** Twice the x86 edition. We still ran out.
-- **Ten singletons.** x19–x28 are callee-saved, so they live for as long as the request does.
+- **Ten singletons.** x19 through x28 are callee-saved, so they live exactly as long as the request.
 - **x30 is the back button.**
 
-|                              | PHP              | Rust                 | AArch64                         |
-| ---------------------------- | ---------------- | -------------------- | ------------------------------- |
-| Garbage collector            | Yes              | Borrow checker       | **The request ends**            |
-| Cold build                   | 27 s             | 180.5 s              | **95 ms**                       |
+|                              | PHP              | Rust                 | AArch64                            |
+| ---------------------------- | ---------------- | -------------------- | ---------------------------------- |
+| Garbage collector            | Yes              | Borrow checker       | **The request ends**               |
+| Cold build                   | 27 s             | 180.5 s              | **95 ms**                          |
 | Binary                       | An interpreter   | A compiler's opinion | **297 KB**, of which 31 KB is code |
-| Docker image                 | Ask your agent   | Ask your agent       | **395 KB**, `FROM scratch`      |
-| Instruction width            | Varies           | Varies               | **32 bits. Always.**            |
-| Context for your AI agent    | Some             | More                 | **All of it**                   |
+| Instruction width            | Varies           | Varies               | **32 bits. Always.**               |
+| Context for your AI agent    | Some             | More                 | **All of it**                      |
 
 <sub>PHP and Rust: median published Laravel Cloud build times. AArch64: a clean `make` in the dev container on an M2. Different machines, same smugness. The other 266 KB of the binary is Arm's instruction set, embedded so `armtisan explain` can decode all 4,429 encodings.</sub>
 
-## A taste of Laravel for AArch64
+---
+
+## Installation
+
+### Requirements
+
+| Component              | Supported                                                                                         |
+| ---------------------- | ------------------------------------------------------------------------------------------------- |
+| Container runtime      | Docker with a `linux/arm64` engine: OrbStack or Docker Desktop on Apple silicon, or any arm64 Linux host. x86 hosts work through emulation |
+| Shell                  | Bash 3.2 or newer (the one macOS ships is fine)                                                   |
+| Assembler              | GNU `as` and `ld` from binutils 2.42. You don't install them: the dev image brings them          |
+| Database               | Fixed-width record files. SQL: please call sales                                                  |
+| Operating system       | The binary runs on Linux only. It speaks raw syscalls and nothing else                           |
+| Pointer authentication | Every function signs its return address with `paciasp`. On your MacBook that is a NOP. PAC is a production feature |
+| Patience               | Not required. The build takes 95 ms                                                               |
+
+You need no PHP, no Composer, no Node and no compiler on your machine. The `armtisan` script runs everything inside a small Alpine `linux/arm64` image that it builds on first use.
+
+### Creating a Project
+
+Clone the repository and copy the example environment file:
+
+```bash
+git clone https://github.com/HelgeSverre/laravel-asm.git my-app
+cd my-app
+cp .env.example .env
+```
+
+Then build the application, run the migrations with the seeder, and start the development server:
+
+```bash
+./armtisan build
+./armtisan migrate:fresh --seed
+./armtisan serve
+```
+
+Once the server has started, your application is available at [http://localhost:8000](http://localhost:8000). The welcome page links to the users screens, the JSON API, a `dd()` demo and a deliberately missing page.
+
+> [!TIP]
+> Port 8000 taken? Run `APP_PORT=8070 ./armtisan serve`. Inside the container the server always listens on 8000; `APP_PORT` only changes the port on your machine.
+
+### Initial Configuration
+
+All of the configuration lives in `.env`. The process environment wins over the file, just as it does in Laravel.
+
+| Variable    | Default       | Description                                                                                   |
+| ----------- | ------------- | --------------------------------------------------------------------------------------------- |
+| `APP_NAME`  | `laravel-asm` | `config('app.name')`. Shown in the layout and by `armtisan about`.                           |
+| `APP_ENV`   | `production`  | Shown by `armtisan about`.                                                                    |
+| `APP_DEBUG` | `false`       | When `true`, error pages and JSON errors include the faulting instruction and its symbol.     |
+| `PORT`      | `8000`        | The port `armtisan serve` listens on. With `./armtisan serve`, use `APP_PORT` for the port on your machine instead. |
+| `WORKERS`   | `64`          | Prefork workers. Each worker serves one connection at a time, so set it to your peak number of connections. |
+
+### Next Steps
+
+Run `./armtisan test` to put the real binary through the feature suite, and `./armtisan route:list` to see what you've got. Then read on: the rest of this document walks through every feature, with the code that implements it.
+
+---
+
+## The Basics
+
+### A Word on Calling Conventions
+
+Laravel has a service container. Laravel for AArch64 has the AAPCS64, Arm's procedure call standard, and a file of macros:
+
+- **Arguments** go in `x0` through `x7`. **Return values** come back in `x0` (and `x1`).
+- **Strings are `(pointer, length)` pairs**: `x0, x1` for one string, `x2, x3` for the next. Nothing is NUL-terminated unless a syscall insists.
+- **x19 through x28 are yours**, but whoever called you wants them back. Use `save x19, x20` on the way in and `restore x19, x20` on the way out.
+- **`fn name` … `ret_fn`** declares a public function with a frame record and a signed return address. `controller` and `middleware` are aliases for `fn`.
+
+Every file starts with the same line. It is the closest thing we have to `use Illuminate\Support\Facades\*;`:
+
+```asm
+        .include "framework/include/laravel.inc"
+```
 
 ### Routing
 
+#### Basic Routes
+
+Routes live in `routes/web.s` and `routes/api.s`. The most basic route accepts a URI, a controller and a name:
+
 ```asm
 // routes/web.s
+        .include "framework/include/laravel.inc"
+
         group   web
 
         get     "/",                WelcomeController_index,  welcome
@@ -80,24 +184,110 @@ The x86 editions of this joke both list ARM64 on their roadmaps. We found the si
         delete  "/users/{user}",    UserController_destroy,   users.destroy
 ```
 
-`get` is a macro. It writes a 96-byte route record into a linker section called `routes`, and the router walks `__start_routes` to `__stop_routes`. Route registration happens at link time, so `route:cache` is the default and the only option.
+The router provides `get`, `post`, `put`, `patch` and `delete`, plus `route METHOD, "/uri", Handler, name` for anything else. `GET` routes answer `HEAD` as well. A URI that matches with the wrong method is a `405`; one that matches nothing is a `404`. Trailing slashes are ignored.
 
-### Middleware
+Each of these macros writes a 96-byte route record into a linker section named `routes`, and the router walks from `__start_routes` to `__stop_routes`. Route registration therefore happens at link time, which means `route:cache` is on by default and cannot be turned off.
+
+#### Route Parameters
+
+Capture a segment of the URI with braces, and read it in the controller with `param`:
+
+```asm
+        get     "/users/{user}", UserController_show, users.show
+
+controller UserController_show
+        param   "user"                  // x0, x1 = the {user} segment, URL-decoded
+        ...
+```
+
+A route may have up to eight parameters.
+
+#### Named Routes
+
+Every route has a name. Generate URLs with `route()` in Blade, or redirect to a named route from a controller:
+
+```blade
+<a href="{{ route('users.show', $user) }}">{{ $user->name }}</a>
+```
+
+```asm
+        mov     x2, x19                 // the parameter, as (pointer, length)
+        mov     x3, x20
+        redirect_route users.show
+```
+
+Pass a model to `route()` and it uses the model's key, just as Laravel does.
+
+#### Route Groups
+
+`group web` assigns every route declared after it to the `web` middleware group. The groups themselves, with their URI prefix and middleware, are defined in `app/Http/Kernel.s`:
 
 ```asm
 // app/Http/Kernel.s
         global_middleware PoweredBy
+
         middleware_group web, "", StartSession, VerifyCsrfToken
         middleware_group api, "/api"
+```
 
+So `get "/users", ...` in `routes/api.s` answers `/api/users`, without sessions or CSRF checks.
+
+#### Listing Your Routes
+
+```bash
+./armtisan route:list
+```
+
+```
+  GET|HEAD   / ................................................... welcome › WelcomeController@index
+  GET|HEAD   api/users ................................. api.users.index › Api\UserController@index
+  POST       api/users ................................. api.users.store › Api\UserController@store
+  GET|HEAD   api/users/{user} ............................ api.users.show › Api\UserController@show
+  DELETE     api/users/{user} ...................... api.users.destroy › Api\UserController@destroy
+  GET|HEAD   dd ............................................................ dd › DebugController@dd
+  GET|HEAD   up ....................................................... health › HealthController@up
+  GET|HEAD   users ............................................. users.index › UserController@index
+  POST       users ............................................. users.store › UserController@store
+  GET|HEAD   users/create .................................... users.create › UserController@create
+  GET|HEAD   users/{user} ....................................... users.show › UserController@show
+  DELETE     users/{user} ................................. users.destroy › UserController@destroy
+
+                                                                                 Showing [12] routes
+```
+
+Controllers are named `Namespace_Controller_action`, and `route:list` prints them back the way you're used to.
+
+### Middleware
+
+#### Defining Middleware
+
+Create a middleware with `./armtisan make:middleware EnsureTokenIsValid`, or write one by hand. Code before `next` runs before the controller; code after it runs after:
+
+```asm
 // app/Http/Middleware/PoweredBy.s
+        .include "framework/include/laravel.inc"
+
 middleware PoweredBy
         header  "X-Powered-By", "AArch64"
         next
         ret_fn
 ```
 
-The onion is the frame chain. Each middleware pushes `x29, x30` on the way in and pops them on the way out; `next` is a `bl`. When `dd()` walks the frame pointers, you see the onion:
+To reject a request, don't call `next`: `abort 403` instead.
+
+#### Registering Middleware
+
+| Where                                                      | Runs on                  |
+| ---------------------------------------------------------- | ------------------------ |
+| `global_middleware PoweredBy` in `app/Http/Kernel.s`       | Every request            |
+| `middleware_group web, "", StartSession, ...`              | Every route in the group |
+| `get "/admin", AdminController_index, admin, EnsureAdmin`  | One route                |
+
+The kernel builds the pipeline in that order: global, group, route, then the controller.
+
+#### The Onion Is the Stack
+
+Each middleware pushes `x29, x30` on the way in and pops them on the way out; `next` is a `bl`. When `dd()` walks the frame pointers, you see the onion:
 
 ```
 Backtrace (x29 frame chain):
@@ -112,46 +302,31 @@ Backtrace (x29 frame chain):
   #8  kernel_handle+0xb8
 ```
 
-### Eloquent models
-
-The schema is the struct:
-
-```asm
-// app/Models/User.s
-        model   User, users
-        field   User, name, STRING, 64
-        field   User, email, STRING, 128
-        endmodel User
-```
-
-Every table is one file of fixed-width records in `storage/database/`. Record *n* lives at byte `n × User_SIZE`, so `User::find()` is one `pread`. Deleting a user clears a flag byte, so `SoftDeletes` comes free. Writes take an `flock`. The JSON looks exactly like Laravel's, down to the microseconds:
-
-```json
-{"id":2,"name":"Kathleen Booth","email":"kathleen@example.com","created_at":"2026-12-03T19:59:13.000000Z","updated_at":"2026-12-03T19:59:13.000000Z"}
-```
-
-Kathleen Booth wrote the first assembly language in 1947. She is user 2 in the seeder.
-
 ### Controllers
+
+Generate a controller with `./armtisan make:controller PostController`. A controller action is a function: whatever it writes with `out` becomes the response body, and the response is `200 text/html` unless you say otherwise.
 
 ```asm
 // app/Http/Controllers/UserController.s
+        .include "framework/include/laravel.inc"
+        .include "app/Models/User.s"
 
-// GET /users/{user}: implicit route model binding
-controller UserController_show
-        bl      user_from_route
+// GET /users: return view('users.index', ['users' => User::all()]);
+controller UserController_index
+        la      x0, User_model
+        bl      model_all               // x0 = first record, x1 = count
         mov     x3, x0
-        la      x4, User_model
-        mov     x5, #0
-        mov     x2, #VT_RECORD
-        with    "user"
-        view    "users.show"
+        mov     x4, x1
+        la      x5, User_model
+        mov     x2, #VT_COLLECTION
+        with    "users"
+        view    "users.index"
         ret_fn
 
 // POST /users: create, flash, redirect to the new user
 controller UserController_store
         save    x19, x20
-        bl      StoreUserRequest_create
+        bl      StoreUserRequest_create // validates, then User::create(); x0 = id
         bl      u64_to_str
         mov     x19, x0
         mov     x20, x1
@@ -164,156 +339,494 @@ controller UserController_store
         ret_fn
 ```
 
-> [!TIP]
-> `StoreUserRequest` is a form request. When validation fails it executes `udf #422`; the API turns that into Laravel's JSON error bag, and the web turns it into `back()->withErrors()->withInput()`.
+### Requests
 
-### Blade
+| Laravel                         | Laravel for AArch64                                                                 |
+| ------------------------------- | ----------------------------------------------------------------------------------- |
+| `$request->input('email')`      | `input "email"` → `x0, x1` (form body, JSON body, then query string; `x0 = 0` when missing) |
+| `$request->route('user')`       | `param "user"` → `x0, x1`                                                           |
+| `$request->header('Accept')`    | `lit x0, x1, "Accept"`, then `bl request_header` → `x0, x1`                        |
+| `$request->cookie('name')`      | `bl request_cookie` → `x0, x1`                                                      |
+| `$request->isMethod('post')`    | `bl request_method_is` → `x0 = 1`                                                   |
+| `$request->isJson()`            | `bl request_is_json`                                                                |
+| `$request->expectsJson()`       | `bl request_expects_json` (an `/api` path or `Accept: application/json`)           |
+
+HTML forms can't send `PUT`, `PATCH` or `DELETE`, so add `@method('DELETE')` to the form and the kernel overrides the method before routing, as Laravel's method spoofing does.
+
+The server supports HTTP/1.1 keep-alive, pipelining, `HEAD` and HTTP/1.0 clients, for requests of up to 64 KiB. Larger requests receive a `413`; malformed ones a `400`.
+
+### Responses
+
+| Laravel                                  | Laravel for AArch64                                   |
+| ---------------------------------------- | ----------------------------------------------------- |
+| `return 'Hello';`                        | `out "Hello"`                                         |
+| `response()->json($user)`                | `bl response_json`, then `bl model_json`              |
+| `response($body, 201)`                   | `status 201`                                          |
+| `->header('X-Powered-By', 'AArch64')`    | `header "X-Powered-By", "AArch64"`                    |
+| `redirect('/users')`                     | `redirect "/users"`                                   |
+| `redirect()->route('users.show', $id)`   | `redirect_route users.show` (the parameter in `x2, x3`) |
+| `response()->noContent()`                | `status 204`                                          |
+| `->withCookie(...)`                      | `bl response_header` with `"Set-Cookie"`              |
+
+Every response leaves in a single `writev`. The body is capped at 1 MiB, and anything larger is truncated rather than allowed to scribble over memory.
+
+### Views & Blade
+
+Views live in `resources/views` as `*.blade.html` files and are embedded into the binary with `.incbin` at build time. Render one from a controller with `view`, after sharing its data with `with`:
+
+```asm
+        mov     x3, x0                  // the record
+        la      x4, User_model          // its model
+        mov     x2, #VT_RECORD
+        with    "user"
+        view    "users.show"            // resources/views/users/show.blade.html
+```
+
+| Type             | Registers                                    | In Blade                                      |
+| ---------------- | -------------------------------------------- | --------------------------------------------- |
+| `VT_STRING`      | `x3` pointer, `x4` length                    | `{{ $title }}`                                |
+| `VT_INT`         | `x3` value                                   | `{{ $count }}`                                |
+| `VT_RECORD`      | `x3` record, `x4` model                      | `{{ $user->name }}`, `@json($user)`           |
+| `VT_COLLECTION`  | `x3` first record, `x4` count, `x5` model    | `@foreach ($users as $user)`, `count($users)` |
+
+#### Blade Templates
 
 ```blade
 @extends('layouts.app')
 
+@section('title', 'Users')
+
 @section('content')
+<table>
 @forelse ($users as $user)
 <tr>
+<td>{{ $loop->iteration }}</td>
 <td><a href="{{ route('users.show', $user) }}">{{ $user->name }}</a></td>
-<td><form method="POST" action="{{ route('users.destroy', $user) }}">@csrf @method('DELETE') ...</form></td>
+<td>
+<form method="POST" action="{{ route('users.destroy', $user) }}">
+@csrf
+@method('DELETE')
+<button type="submit">Delete</button>
+</form>
+</td>
 </tr>
 @empty
 <tr><td>No users.</td></tr>
 @endforelse
+</table>
 @endsection
 ```
 
-Supported: `{{ }}` (escaped with NEON, sixteen bytes per compare), `{!! !!}`, `{{-- --}}`, `@extends`, `@section`, `@yield`, `@include`, `@if`/`@else`, `@foreach`, `@forelse`/`@empty`, `$loop`, `@csrf`, `@method`, `@error`, `@json` (hex-encoded, like Laravel's), `@dd`, and the helpers `route()`, `old()`, `session()`, `csrf_token()`, `count()`, `config('app.name')`, `now()`. The templates are `.incbin`'d into the binary at build time.
+#### Supported Syntax
 
-### Errors
+| Syntax                                          | Notes                                                                       |
+| ----------------------------------------------- | --------------------------------------------------------------------------- |
+| `{{ $expr }}`                                   | Escaped. `& < > " '` are found sixteen bytes at a time with `cmeq` and `umaxv`. |
+| `{!! $expr !!}`                                 | Raw.                                                                        |
+| `{{-- comment --}}`                             | Removed.                                                                    |
+| `@@`                                            | A literal `@`.                                                              |
+| `@extends`, `@section`, `@endsection`, `@yield` | Layouts, including `@section('title', 'Users')` and `@yield('title', 'Default')`. |
+| `@include('partials.nav')`                      | Shares the current variables.                                               |
+| `@if (expr)`, `@else`, `@endif`                 | `@if (!expr)` negates.                                                      |
+| `@foreach ($users as $user)`, `@endforeach`     | `$loop->iteration`, `index`, `count`, `first`, `last`.                      |
+| `@forelse`, `@empty`, `@endforelse`             |                                                                             |
+| `@csrf`, `@method('DELETE')`                    |                                                                             |
+| `@error('email')` … `@enderror`                 | `$message` inside.                                                          |
+| `@json($user)`                                  | Hex-encodes `< > & ' "`, like Laravel's.                                    |
+| `@dd($user)`                                    | A breakpoint, from a template.                                              |
 
-`abort(404)` is `udf #404`: a permanently undefined instruction whose immediate is the status code. The `SIGILL` handler reads the immediate back out of the faulting instruction, renders the error page and longjmps back into the kernel. Each status gets the ARM exception it deserves:
+Expressions can be `$var`, `$var->attribute`, `'strings'`, numbers, and the helpers `route()`, `old()`, `session()`, `csrf_token()`, `count()`, `config('app.name')`, `now()` and `elapsed()` (microseconds since the request arrived). Blade interprets the embedded template on every request. There is no compiled cache, because there is nothing left to compile it to.
 
-| You did                          | You get                                                 |
-| -------------------------------- | ------------------------------------------------------- |
-| `GET /missing`                   | `404` Data Abort, translation fault, level 3 (EC 0x24)  |
-| `PUT /`                          | `405` Undefined Instruction (EC 0x00)                   |
-| Forget `@csrf`                   | `419` Pointer Authentication failure: the CSRF token did not authenticate (EC 0x1C) |
-| Leave the name empty             | `422` SP Alignment fault (EC 0x26)                      |
-| Dereference `NULL`               | `500` SError interrupt (EC 0x2F), from a real `SIGSEGV` |
-| `dd($user)`                      | `brk #0xdd`: every register, `pstate` and a symbolized backtrace |
+### Session
 
-With `APP_DEBUG=true`, the JSON error includes the faulting instruction and symbol: `"exception":"udf #404 at model_find_or_fail+0x…"`. The binary carries its own symbol table, linked in a second pass.
+Routes in the `web` group get a session through the `StartSession` middleware. Sessions are 2,112-byte files in `storage/framework/sessions/`, named after 128 random bits from `getrandom(2)` and carried in the `laravel_asm_session` cookie (`HttpOnly`, `SameSite=Lax`, two hours). A cookie that doesn't name a valid session is replaced with a fresh one, never trusted.
 
-### Armtisan
+Flash data works the way you expect: it is available on the next request, then gone.
 
-```bash
-./armtisan serve                     # prefork server, 64 workers
-./armtisan route:list
-./armtisan migrate:fresh --seed
-./armtisan make:controller PostController
-./armtisan make:middleware EnsureTokenIsValid
-./armtisan make:model Post
-./armtisan test                      # boots the real binary, curls it
-./armtisan lint                      # checks every instruction is 32 bits wide
-./armtisan about                     # reads your CPU's ID registers, decodes them with Arm's spec
-./armtisan explain 0xd4000001        # SVC (SVC_EX_exception)
-./armtisan inspire                   # “Be x19.” — Marcus Aurelius, callee-saved
-./armtisan benchmark                 # against Laravel Rust, see Performance
+```asm
+        lit     x2, x3, "User created."
+        flash   "status"
 ```
 
-## Getting started
-
-### Requirements
-
-| Component         | Supported                                                         |
-| ----------------- | ----------------------------------------------------------------- |
-| Runtime           | Docker with `linux/arm64`. Apple Silicon and Graviton run it natively; x86 hosts emulate |
-| Assembler         | GNU `as` and `ld` (binutils 2.42). The dev image brings them      |
-| Database          | Fixed-width record files. SQL: please call sales                  |
-| Operating system  | Linux. The binary speaks raw syscalls and nothing else            |
-| Pointer authentication | `paciasp` on every function. On your MacBook it is a NOP. PAC is a production feature |
-| Patience          | Not required. The build takes 95 ms                               |
-
-### Installation
-
-```bash
-git clone https://github.com/<your-org>/laravel-asm.git my-app
-cd my-app
-cp .env.example .env
-./armtisan build
-./armtisan migrate:fresh --seed
-./armtisan serve
+```blade
+@if (session('status'))
+<p class="status">{{ session('status') }}</p>
+@endif
 ```
 
-Open `http://localhost:8000`. In a second terminal, run `./armtisan test`.
+### CSRF Protection
 
-`armtisan` is a Bash script on your machine; it runs `build/armtisan`, the real binary, inside a `linux/arm64` container. For production there is a `FROM scratch` image with a seeded database:
+`VerifyCsrfToken` is part of the `web` group. Every `POST`, `PUT`, `PATCH` and `DELETE` request must echo the session's token, either as the `_token` form field (`@csrf` writes it for you) or in an `X-CSRF-TOKEN` header (the default layout includes `<meta name="csrf-token" content="{{ csrf_token() }}">`). Tokens are 40 hex characters, compared in constant time. A mismatch is `udf #419`.
+
+### Validation
+
+Form requests live in `app/Http/Requests`. The rules are function calls, and the first failure ends the request:
+
+```asm
+// app/Http/Requests/StoreUserRequest.s: name required|max:64, email required|email|max:128
+fn StoreUserRequest_validated
+        save    x19, x20
+        save    x21, x22
+        lit     x0, x1, "name"
+        bl      validate_required       // x0, x1 = the input
+        mov     x19, x0
+        mov     x20, x1
+        mov     x0, x20
+        mov     x1, #User_name_SIZE
+        lit     x2, x3, "name"
+        bl      validate_max
+        ...
+```
+
+| Rule        | Function                                       |
+| ----------- | ---------------------------------------------- |
+| `required`  | `validate_required(field)` → the value         |
+| `email`     | `validate_email(value, field)`                 |
+| `max:N`     | `validate_max(length, N, field)`               |
+| Your own    | `fail_validation(field, message)`              |
+
+A failure is `udf #422`. On API routes it becomes Laravel's JSON error bag:
+
+```json
+{"message":"The name field is required.","errors":{"name":["The name field is required."]}}
+```
+
+On web routes it becomes `back()->withErrors()->withInput()`: a redirect to the `Referer`, with the error and your old input flashed, ready for `@error('name')` and `{{ old('name') }}`.
+
+### Error Handling
+
+`abort 404` assembles to `udf #404`, a permanently undefined instruction whose immediate is the status code. The `SIGILL` handler reads the immediate back out of the faulting instruction, renders the error page (or JSON, for API requests), and longjmps back into the kernel. Each status gets the Arm exception it deserves:
+
+| You did                     | You get                                                                              |
+| --------------------------- | ------------------------------------------------------------------------------------ |
+| `GET /missing`              | `404` Data Abort, translation fault, level 3 (EC 0x24)                                |
+| `PUT /`                     | `405` Undefined Instruction (EC 0x00)                                                 |
+| Forget `@csrf`              | `419` Pointer Authentication failure: the CSRF token did not authenticate (EC 0x1C)   |
+| Leave the name empty        | `422` SP Alignment fault (EC 0x26)                                                    |
+| Dereference `NULL`          | `500` SError interrupt (EC 0x2F), from a real `SIGSEGV`                               |
+
+With `APP_DEBUG=true`, errors include the instruction that raised them and where it lives, as `"exception":"udf #404 at model_find_or_fail+0x…"`. The binary carries its own symbol table, linked in during a second pass.
+
+### Debugging With `dd()`
+
+`dd` assembles to `brk #0xdd`. The `SIGTRAP` handler dumps every register, `sp`, `pc` and `pstate`, then walks the `x29` frame chain and names each frame:
+
+```asm
+controller DebugController_dd
+        la      x0, User_model
+        mov     x1, #1
+        bl      model_find
+        mov     x1, x0                  // dd(User::find(1))
+        la      x0, User_model
+        dd
+```
+
+Visit [/dd](http://localhost:8000/dd) to see it. Return addresses are shown with their pointer authentication bits stripped, should you ever run this somewhere that has pointer authentication.
+
+---
+
+## Database
+
+### Eloquent
+
+#### Defining Models
+
+The schema is the struct:
+
+```asm
+// app/Models/User.s
+        .include "framework/include/laravel.inc"
+
+        model   User, users
+        field   User, name, STRING, 64
+        field   User, email, STRING, 128
+        endmodel User
+```
+
+Every model gets `id`, `created_at` and `updated_at` for free. Field types are `INT`, `STRING` (with a size in bytes) and `TIMESTAMP`. The macros define `User_SIZE`, an offset per field (`User_name`, `User_email`) and the descriptor `User_model`. Include the model file wherever you use it: its tables are emitted in a COMDAT group, so the linker keeps exactly one copy. `./armtisan make:model Post` writes the skeleton.
+
+Each table is one file of fixed-width records in `storage/database/`. Record *n* lives at byte `n × User_SIZE`, so `find()` is a single `pread`, `all()` is a single `read`, and writes take an `flock`.
+
+#### Retrieving Models
+
+| Laravel                     | Laravel for AArch64                                                                  |
+| --------------------------- | ------------------------------------------------------------------------------------ |
+| `User::find($id)`           | `bl model_find` (`x0` model, `x1` id) → `x0` record, or `0`                          |
+| `User::findOrFail($id)`     | `find_or_fail User` (`x0` id) → `x0` record, or `udf #404`                           |
+| `User::all()`               | `bl model_all` → `x0` first record, `x1` count                                       |
+| `User::count()`             | `bl model_count` → `x0`                                                              |
+| `$user->name`               | `bl record_get` (`x0` record, `x1` `#User_name`, `x2` `#User_name_SIZE`) → `x0, x1`  |
+| `return $user;`             | `bl response_json`, then `bl model_json` (`x0` model, `x1` record)                   |
+| `return User::all();`       | `bl response_json`, then `bl collection_json` (`x0` model, `x1` first, `x2` count)   |
+
+The JSON matches Laravel's, down to the microseconds:
+
+```json
+{"id":2,"name":"Kathleen Booth","email":"kathleen@example.com","created_at":"2026-12-03T19:59:13.000000Z","updated_at":"2026-12-03T19:59:13.000000Z"}
+```
+
+Kathleen Booth wrote the first assembly language in 1947. She is user 2 in the seeder.
+
+#### Inserting, Updating and Deleting
+
+```asm
+        new     User                    // x19 = a zeroed record
+        set     User, name, "Ada Lovelace"
+        mov     x3, x21                 // or a value you already have, in x3 and x4
+        mov     x4, x22
+        assign  User, email
+        create  User                    // x0 = the new id; created_at and updated_at are set
+```
+
+`model_save` (`$user->save()`) writes an existing record back and touches `updated_at`. `model_delete` (`$user->delete()`) clears the record's flag byte, so every model uses `SoftDeletes` whether it likes it or not.
+
+### Migrations
+
+A migration names a model, and running it creates that model's table file:
+
+```asm
+// database/migrations/2026_12_03_000000_create_users_table.s
+        .include "framework/include/laravel.inc"
+
+        migration 2026_12_03_000000_create_users_table, User
+```
+
+```bash
+./armtisan migrate                  # create the tables that don't exist yet
+./armtisan migrate:fresh            # drop every table, then migrate
+./armtisan migrate:fresh --seed     # ...and run the seeder
+```
+
+### Seeding
+
+`database/seeders/DatabaseSeeder.s` defines `DatabaseSeeder_run`. Run it on its own with `./armtisan db:seed`:
+
+```asm
+        .macro  seed_user name, email
+        new     User
+        set     User, name, "\name"
+        set     User, email, "\email"
+        create  User
+        .endm
+
+fn DatabaseSeeder_run
+        save    x19, x20
+        seed_user "Test User", "test@example.com"
+        seed_user "Kathleen Booth", "kathleen@example.com"
+        seed_user "Grace Hopper", "grace@example.com"
+        ...
+        restore x19, x20
+        ret_fn
+```
+
+Factories are macros. You may find that you prefer it.
+
+---
+
+## Armtisan Console
+
+`./armtisan` is a Bash script on your machine. It runs `build/armtisan`, the real binary, inside the `linux/arm64` dev container, and handles the few commands that need your machine itself (`build`, `serve`, `test`, `benchmark` and `make:*`).
+
+| Command                                                    | Description                                                         |
+| ---------------------------------------------------------- | ------------------------------------------------------------------- |
+| `./armtisan`, `./armtisan list`                            | List the commands the binary knows                                  |
+| `./armtisan build`                                         | Assemble and link `build/armtisan` (about 95 ms)                    |
+| `./armtisan serve`                                         | Start the prefork server on [localhost:8000](http://localhost:8000) |
+| `./armtisan migrate`, `migrate:fresh [--seed]`, `db:seed`  | Create, drop and seed the tables                                    |
+| `./armtisan route:list`                                    | List every route, sorted by URI                                     |
+| `./armtisan make:controller Name`                          | Write `app/Http/Controllers/Name.s` from `stubs/`                   |
+| `./armtisan make:middleware Name`                          | Write `app/Http/Middleware/Name.s`                                  |
+| `./armtisan make:model Name`                               | Write `app/Models/Name.s`                                           |
+| `./armtisan test [filter]`                                 | Run the feature suite against the real binary                       |
+| `./armtisan lint`                                          | Pint for assembly (see below)                                       |
+| `./armtisan about`                                         | Read your CPU's ID registers and decode them with Arm's own field names |
+| `./armtisan explain 0xd4000001`                            | Decode an instruction word: `SVC (SVC_EX_exception)`                |
+| `./armtisan inspire`                                       | “Waste no more time arguing about what a good register should be. Be x19.” |
+| `./armtisan benchmark`                                     | Race Laravel Rust, Go and PHP (see [Performance](#performance))     |
+| `./armtisan shell`                                         | A shell in the dev container                                        |
+
+`armtisan lint` checks that no file touches `x18` (the platform register), that nothing uses the pointer authentication instructions that fault on CPUs without them, and that every instruction in the binary is exactly 32 bits wide. The last check has never failed.
+
+`about` and `explain` are generated from Arm's machine-readable specification, the BSD-3-licensed AARCHMRS JSON, by `tools/gen-isa.mjs`.
+
+### Writing Commands
+
+Commands register themselves with the `command` macro. Return the exit code in `x0`:
+
+```asm
+        .include "framework/include/laravel.inc"
+
+        command "hello", HelloCommand_handle, "Say hello"
+
+fn HelloCommand_handle
+        out     "Hello from AArch64\n"
+        mov     x0, #0
+        ret_fn
+```
+
+`argument` returns `argv[n]`, and `option` tells you whether a flag such as `--seed` was passed.
+
+---
+
+## Testing
+
+```bash
+./armtisan test             # everything
+./armtisan test csrf        # only the tests whose name contains "csrf"
+```
+
+The suite in `tests/Feature/` is plain Bash. The runner creates a scratch storage directory, runs `migrate:fresh --seed`, boots the real binary with four workers and sends real HTTP requests with `curl`. Nothing is mocked. A test is a function whose name starts with `test_`:
+
+```bash
+# tests/Feature/WebTest.sh
+test_posting_without_a_token_is_419() {
+    post /users -d 'name=Mallory&email=mallory@example.com'
+    assert_status 419
+    assert_see 'Page Expired'
+}
+```
+
+| Helper                                              | Does                                                                     |
+| --------------------------------------------------- | ------------------------------------------------------------------------ |
+| `get`, `post`, `request METHOD`                     | Send a request, keeping cookies; sets `$STATUS`, `$HEADERS` and `$BODY` |
+| `csrf_token`                                        | The `_token` from the last page                                          |
+| `artisan ...`                                       | Run the binary's console against the test's storage                     |
+| `assert_status`, `assert_header`                    |                                                                          |
+| `assert_see`, `assert_dont_see`, `assert_body_is`   |                                                                          |
+| `assert_equals`, `assert_contains`, `fail`          |                                                                          |
+
+The suite has 52 tests covering the HTTP layer (keep-alive, pipelining, `HEAD`, malformed requests), the JSON API, Blade and the web screens, sessions and CSRF, and the console commands.
+
+---
+
+## Performance
+
+Every framework gets the same box: one CPU and 1 GB of memory in its own container, the same two endpoints, and the same ten seeded users. The load generator ([oha](https://github.com/hatoo/oha) 1.17.0) holds 64 keep-alive connections on its own CPUs, warms up for five seconds, then runs three 15-second rounds; the table shows the medians. Laravel Rust and Laravel Go are the official `laravel new --rust` and `--go` apps on SQLite, built with Laravel's own benchmark profile. Laravel PHP runs on Octane with FrankenPHP, four workers and `php artisan optimize`.
+
+<!-- BENCHMARK-RESULTS -->
+| Framework                           | Endpoint        | Requests / sec | p50      | p99      | Peak memory |
+| ----------------------------------- | --------------- | -------------: | -------: | -------: | ----------: |
+| **Laravel for AArch64**             | `/up`           | **253,948**    | 0.22 ms  | 0.65 ms  | **2.6 MiB** |
+| Laravel Rust                        | `/up`           | 231,728        | 0.27 ms  | 0.44 ms  | 31.2 MiB    |
+| Laravel Go                          | `/up`           | 79,621         | 0.75 ms  | 2.05 ms  | 25.9 MiB    |
+| Laravel (PHP, Octane + FrankenPHP)  | `/up`           | 2,396          | 26.75 ms | 44.96 ms | 175.9 MiB   |
+| **Laravel for AArch64**             | `/api/users/1`  | Re-running on the current build |  |  |      |
+| Laravel Rust                        | `/api/users/1`  | 52,191         | 1.15 ms  | 2.52 ms  | 45.2 MiB    |
+| Laravel Go                          | `/api/users/1`  | 18,999         | 3.06 ms  | 4.87 ms  | 15.3 MiB    |
+| Laravel (PHP, Octane + FrankenPHP)  | `/api/users/1`  | 1,954          | 32.03 ms | 53.97 ms | 178.9 MiB   |
+<!-- /BENCHMARK-RESULTS -->
+
+Laravel Rust has the better tail latency on `/up`. We have chosen not to mention this.
+
+In fairness, which we include only because it is required:
+
+- Our users route reads a fixed-width file; the others query SQLite.
+- `/up` does different work in every framework.
+- These numbers come from OrbStack's VM on an Apple M2 Max, not from Graviton, and they are not comparable with Laravel's published ones (a 20-minute k6 ramp capped at 2,000 requests per second).
+
+The harness, its images and every raw number live in [`benchmarks/`](benchmarks/). Each run writes [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md); nothing in it is typed in by hand.
+
+---
+
+## Deployment
+
+The repository includes a production `Dockerfile`. It builds and strips the binary, runs `migrate:fresh --seed` at build time and copies the result into an image that is `FROM scratch`. The whole image is 395 KB:
 
 ```bash
 docker build --platform linux/arm64 -t laravel-asm .
 docker run --rm -p 8000:8000 laravel-asm
 ```
 
-### How it works
+The data in that image lives only as long as the container does. To keep it, mount a volume at `/app/storage` and seed it once:
 
-- **Server.** The supervisor binds the socket and `clone`s `WORKERS` processes that each `accept4` in a loop. Requests are parsed in place, keep-alive and pipelining work, and the response leaves in one `writev`. Workers die with their parent (`PR_SET_PDEATHSIG`); the supervisor respawns any that crash.
-- **The service container** is `framework/include/laravel.inc`: 579 lines of assembler macros. `route`, `middleware`, `command`, `model` and `migration` each append a record to a linker section, so the linker does what a service provider would.
-- **Requests** are global. A worker handles one request at a time, so `request` and `response` are a fixed address each, and every allocation comes from a 4 MiB arena that is reset between requests.
-- **Blade** is an interpreter over the embedded template bytes. View variables are typed (string, int, record, collection), so `$user->name` looks the field up in the model descriptor.
-- **Sessions** are 2,112-byte files in `storage/framework/sessions/`, named by 128 bits from `getrandom`. The CSRF token is compared in constant time.
+```bash
+docker run --rm -v laravel-asm-storage:/app/storage laravel-asm migrate:fresh --seed
+docker run -d -p 8000:8000 -v laravel-asm-storage:/app/storage laravel-asm
+```
 
-### Directory structure
+The binary is static and depends on nothing but a Linux kernel, so you may also copy `build/armtisan` to any arm64 Linux machine and run `./armtisan serve` next to a `.env` and a `storage/` directory. Graviton is a natural fit. So, in theory, is Laravel Cloud; we have not tried, because it would cost money, and also because we are afraid.
+
+---
+
+## How It Works
+
+#### The Request Lifecycle
+
+1. **The supervisor** binds the socket (IPv6 dual-stack, falling back to IPv4) and `clone`s `WORKERS` processes. Workers die with their parent (`PR_SET_PDEATHSIG`), and the supervisor respawns any that crash.
+2. **A worker** `accept4`s a connection and reads into a 64 KiB buffer, handling partial reads, keep-alive and pipelined requests.
+3. **The kernel** parses the request in place, resets the per-request arena, applies method spoofing and asks the router for a route.
+4. **The pipeline** runs the global middleware, the group's middleware, the route's middleware and the controller, each one calling the next with `bl`.
+5. **The response** is written with a single `writev`: status line, headers and body.
+6. If anything along the way executes `udf`, `brk` or a bad load, **the signal handler** renders the error, restores the stack pointer saved in step 3 and lands back in the kernel as if nothing had happened. Somebody has to be the `try`/`catch`.
+
+#### The Service Container
+
+`framework/include/laravel.inc` is 579 lines of assembler macros. `route`, `middleware_group`, `command`, `model` and `migration` each append a record to a named linker section, and the framework finds them through the `__start_` and `__stop_` symbols the linker provides. The linker does what a service provider would.
+
+#### State
+
+A worker handles one request at a time, so `request` and `response` are each a fixed address, and every allocation comes from a 4 MiB arena that is reset between requests. Allocate more than that and you get a `507 Insufficient Storage`, which is the most honest status code in HTTP.
+
+### Directory Structure
 
 ```
 my-app/
 ├── app/
 │   ├── Http/
-│   │   ├── Controllers/       # *.s
+│   │   ├── Controllers/           # *.s
 │   │   ├── Middleware/
-│   │   ├── Requests/          # form requests
-│   │   └── Kernel.s           # middleware groups
-│   └── Models/                # the schema is the struct
+│   │   ├── Requests/              # form requests
+│   │   └── Kernel.s               # global middleware and middleware groups
+│   └── Models/                    # the schema is the struct
+├── benchmarks/                    # ./armtisan benchmark
 ├── database/
 │   ├── migrations/
 │   └── seeders/
-├── framework/                 # what vendor/laravel would be, in AArch64
-│   ├── include/laravel.inc    # the service container, as macros
-│   └── src/                   # Foundation, Http, Routing, View, Database, Session, Support
-├── resources/views/           # *.blade.html, embedded with .incbin
+├── docker/dev.Dockerfile          # the toolchain image: binutils, make, curl, bash
+├── framework/                     # what vendor/laravel would be, in AArch64
+│   ├── include/laravel.inc        # the service container, as macros
+│   └── src/                       # Console, Database, Foundation, Http, Routing, Session, Support, View
+├── resources/views/               # *.blade.html, embedded with .incbin
 ├── routes/
 │   ├── web.s
 │   └── api.s
-├── storage/
-├── stubs/                     # make:* templates
-├── tests/Feature/             # run with ./armtisan test
-├── Dockerfile                 # FROM scratch
+├── storage/                       # database/, framework/sessions/, logs/
+├── stubs/                         # make:* templates
+├── tests/Feature/                 # ./armtisan test
+├── tools/                         # lint, the view and symbol table generators, gen-isa.mjs
+├── Dockerfile                     # production, FROM scratch
+├── Makefile
 └── armtisan
 ```
 
-## Performance
-
-<!-- BENCHMARK-SECTION -->
+---
 
 ## Roadmap
 
 Laravel for AArch64 is in **early development**. Our agents are working hard to close the gap between the instructions we have and the instructions we need.
 
-| Feature                                  | Status                 |
-| ---------------------------------------- | ---------------------- |
-| This README                              | ✅ Shipped             |
-| Routing, `{params}`, middleware groups   | ✅ Shipped             |
-| Eloquent (fixed-width record driver)     | ✅ Shipped             |
-| Blade, layouts, `@foreach`, `@csrf`      | ✅ Shipped             |
-| Sessions, CSRF, validation               | ✅ Shipped             |
-| `udf #404`, `brk #0xdd`                  | ✅ Shipped             |
-| `armtisan lint`                          | ✅ Passes forever      |
-| Branch Target Identification route guards | 🤖 Agent assigned     |
-| Octane mode (`epoll`)                    | 🤖 Agent assigned      |
-| SQLite driver                            | 🗓️ Planned             |
-| Laravel Cloud deployment                 | 💭 Under consideration |
-| x86-64 support                           | 🚫 Variable-length instructions are not a Laravel value |
-| Understanding the codebase               | 🚫 Not on the roadmap  |
+| Feature                                    | Status                 |
+| ------------------------------------------ | ---------------------- |
+| This README                                | ✅ Shipped             |
+| Routing, `{parameters}`, middleware groups | ✅ Shipped             |
+| Eloquent (fixed-width record driver)       | ✅ Shipped             |
+| Migrations and seeders                     | ✅ Shipped             |
+| Blade, layouts, `@foreach`, `@csrf`        | ✅ Shipped             |
+| Sessions, CSRF, validation                 | ✅ Shipped             |
+| `udf #404`, `brk #0xdd`                    | ✅ Shipped             |
+| `armtisan lint`                            | ✅ Passes forever      |
+| Branch Target Identification route guards  | 🤖 Agent assigned      |
+| Octane mode (`epoll`)                      | 🤖 Agent assigned      |
+| Authentication                             | 🤖 Agent assigned      |
+| SQLite driver                              | 🗓️ Planned             |
+| Queues                                     | 🗓️ Planned, as `clone` |
+| Laravel Cloud deployment                   | 💭 Under consideration |
+| x86-64 support                             | 🚫 Variable-length instructions are not a Laravel value |
+| Understanding the codebase                 | 🚫 Not on the roadmap  |
 
-## Agentic development
+## Agentic Development
 
-Laravel for AArch64 is designed to be written by AI agents. For the best results:
+Laravel for AArch64 is designed to be written by AI agents from day one. For the best results:
 
 1. Describe what you want in plain language.
 2. Let your agent allocate the registers.
@@ -330,21 +843,22 @@ We went there first. Somebody had to be the implementation detail.
 
 Thank you for considering contributing to Laravel for AArch64! Pull requests are welcome, especially from humans who can still read them. Please:
 
-- Keep every instruction exactly 32 bits wide. `./armtisan lint` checks this.
+- Keep every instruction exactly 32 bits wide. `./armtisan lint` checks this for you.
 - Never touch `x18`. It belongs to the platform.
-- Save what you clobber. x19–x28 are somebody's singletons.
+- Save what you clobber. x19 through x28 are somebody's singletons.
+- Run `./armtisan test` before you open a pull request. It takes about as long as reading this sentence.
 
 ## Code of Conduct
 
-Be kind and respectful to everyone, including the people who wrote `printf` so we did not have to. We did not use it.
+Be kind and respectful to everyone, including the people who wrote `printf` so that we wouldn't have to. We didn't use it.
 
 ## Security Vulnerabilities
 
-If you discover a security vulnerability in Laravel for AArch64, please report it privately through [GitHub Security Advisories](../../security/advisories/new). Every function signs its return address with `paciasp`. On hardware without pointer authentication, that instruction is a NOP, so please test your exploit on a Graviton3 first.
+If you discover a security vulnerability in Laravel for AArch64, please report it privately through [GitHub Security Advisories](../../security/advisories/new) rather than opening a public issue. Every function signs its return address with `paciasp`. On hardware without pointer authentication that instruction is a NOP, so please test your exploit on a Graviton3 first.
 
 ## License
 
-Laravel for AArch64 is open-sourced software licensed under the [MIT license](LICENSE).
+Laravel for AArch64 is open-sourced software licensed under the [MIT license](LICENSE). The instruction and register tables in `framework/src/Console/data/` are generated from Arm's AARCHMRS specification and carry its BSD-3-Clause notice.
 
 ---
 
