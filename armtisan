@@ -11,7 +11,6 @@ cd "$(dirname "$0")"
 # DEV_IMAGE: build a variant under another tag.
 IMAGE=${DEV_IMAGE:-laravel-asm-dev:$(cksum < docker/dev.Dockerfile | cut -d" " -f1)}
 PORT=${APP_PORT:-8000}
-IMAGE=$IMAGE:$(cksum < docker/dev.Dockerfile | cut -d' ' -f1)   # a new tag whenever the toolchain changes
 
 ensure_image() {
     docker image inspect "$IMAGE" >/dev/null 2>&1 ||
