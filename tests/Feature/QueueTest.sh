@@ -169,6 +169,55 @@ test_a_waiting_worker_picks_up_a_new_job_within_a_second() {
     assert_equals 1 "$(mails_to 'Ina Notify')"
 }
 
+mail_order() { # mail_order FILE: who the mails in FILE went to, in order, first names only
+    grep -o '^To: [A-Za-z]*' "$1" | paste -sd' ' -
+}
+
+test_a_job_on_a_queue_with_more_priority_goes_before_the_rest_of_the_batch() {
+    fresh_queue
+    local i ids=() w
+    for i in 1 2 3; do
+        create_user "Lowe+$i" "lowe$i%40example.com"
+        ids+=("$USER_ID")
+    done
+    create_user 'Hugh+High' 'hugh%40example.com'
+    artisan queue:clear >/dev/null
+    for i in "${ids[@]}"; do artisan mail:welcome "$i" --queue=low >/dev/null; done
+    mkfifo "$MAIL_LOG"
+    rm -f "$WORK/order.out"
+    "$BIN" queue:work --queue=high,low --stop-when-empty >"$WORK/worker.log" 2>&1 &
+    w=$!
+    wait_reserved 1
+    sleep 0.2                                           # the first low job is writing its mail
+    artisan mail:welcome "$USER_ID" --queue=high >/dev/null
+    for i in 1 2 3 4; do timeout 5 cat "$MAIL_LOG" >>"$WORK/order.out"; done
+    wait_exit $w 5
+    rm -f "$MAIL_LOG"
+    assert_equals 'To: Lowe To: Hugh To: Lowe To: Lowe' "$(mail_order "$WORK/order.out")"
+}
+
+test_a_delayed_job_that_falls_due_goes_before_jobs_dispatched_after_it() {
+    fresh_queue
+    local i ids=() w
+    for i in Dee Ann Ben Cyd; do
+        create_user "$i" "${i,,}%40example.com"
+        ids+=("$USER_ID")
+    done
+    artisan queue:clear >/dev/null
+    artisan mail:welcome "${ids[0]}" --delay=1 >/dev/null
+    for i in 1 2 3; do artisan mail:welcome "${ids[$i]}" >/dev/null; done
+    mkfifo "$MAIL_LOG"
+    rm -f "$WORK/order.out"
+    "$BIN" queue:work --stop-when-empty >"$WORK/worker.log" 2>&1 &
+    w=$!
+    wait_reserved 1
+    sleep 1.2                                           # Dee's job falls due while Ann's runs
+    for i in 1 2 3 4; do timeout 5 cat "$MAIL_LOG" >>"$WORK/order.out"; done
+    wait_exit $w 5
+    rm -f "$MAIL_LOG"
+    assert_equals 'To: Ann To: Dee To: Ben To: Cyd' "$(mail_order "$WORK/order.out")"
+}
+
 test_named_queues_are_worked_in_the_order_given() {
     fresh_queue
     local low high out
