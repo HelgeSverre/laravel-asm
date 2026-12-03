@@ -10,7 +10,7 @@
 <img src="https://img.shields.io/badge/runtime-none-lightgrey?style=flat-square" alt="runtime: none">
 <img src="https://img.shields.io/badge/build-95%20ms-success?style=flat-square" alt="build: 95 ms">
 <a href="https://github.com/HelgeSverre/laravel-asm/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/HelgeSverre/laravel-asm/tests.yml?branch=main&style=flat-square&label=tests" alt="tests"></a>
-<img src="https://img.shields.io/badge/SQLite%20%2Fapi%2Fusers%2F1-3.6%C3%97%20Laravel%20Rust-ff2d20?style=flat-square" alt="SQLite /api/users/1: 3.6× Laravel Rust">
+<img src="https://img.shields.io/badge/SQLite%20%2Fapi%2Fusers%2F1-4.7%C3%97%20Laravel%20Rust-ff2d20?style=flat-square" alt="SQLite /api/users/1: 4.7× Laravel Rust">
 <img src="https://img.shields.io/badge/instructions-32%20bits%20each-ff2d20?style=flat-square" alt="instructions: 32 bits each">
 <img src="https://img.shields.io/badge/PAC-signed%20returns-orange?style=flat-square" alt="PAC: signed returns">
 <img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="license: MIT">
@@ -32,11 +32,11 @@
 
 <table>
 <tr><th></th><th>Laravel for AArch64</th><th>Laravel Rust</th><th>Laravel Go</th><th>Laravel (PHP, Octane)</th></tr>
-<tr><td><code>GET /api/users/1</code>, SQLite</td><td>🏆 <b>64,465 req/s</b></td><td>17,668 req/s</td><td>9,415 req/s</td><td>950 req/s</td></tr>
-<tr><td><code>GET /api/users/1</code>, flat file</td><td>🏆 <b>119,790 req/s</b></td><td>—</td><td>—</td><td>—</td></tr>
-<tr><td><code>GET /up</code></td><td>🏆 <b>156,739 req/s</b></td><td>72,454 req/s</td><td>38,265 req/s</td><td>1,153 req/s</td></tr>
-<tr><td>Peak memory</td><td>🏆 <b>2.3 MiB</b></td><td>31.7 MiB</td><td>13.3 MiB</td><td>110.6 MiB</td></tr>
-<tr><td>Docker image</td><td>🏆 <b>679 KB</b></td><td>195 MB</td><td>182 MB</td><td>1.01 GB</td></tr>
+<tr><td><code>GET /api/users/1</code>, SQLite</td><td>🏆 <b>84,847 req/s</b></td><td>18,046 req/s</td><td>9,426 req/s</td><td>948 req/s</td></tr>
+<tr><td><code>GET /api/users/1</code>, flat file</td><td>🏆 <b>119,381 req/s</b></td><td>—</td><td>—</td><td>—</td></tr>
+<tr><td><code>GET /up</code></td><td>🏆 <b>153,493 req/s</b></td><td>68,130 req/s</td><td>38,143 req/s</td><td>1,196 req/s</td></tr>
+<tr><td>Peak memory</td><td>🏆 <b>2.0 MiB</b></td><td>31.8 MiB</td><td>13.1 MiB</td><td>118.2 MiB</td></tr>
+<tr><td>Docker image</td><td>🏆 <b>779 KB</b></td><td>195 MB</td><td>182 MB</td><td>1.01 GB</td></tr>
 </table>
 
 <sub>One CPU and 1 GB per server, 64 keep-alive connections, median of three 15-second runs, on AWS Graviton4 (EC2 c8g.4xlarge). The others always use SQLite; the flat-file row is our default driver. <a href="#performance">Full benchmark</a> · Run it yourself: <code>./armtisan benchmark</code></sub>
@@ -1174,22 +1174,22 @@ Every framework gets the same box: one CPU and 1 GB of memory in its own contain
 <!-- BENCHMARK-RESULTS -->
 | Framework                           | Endpoint        | Database  | Requests / sec | p50      | p99      | Peak memory |
 | ----------------------------------- | --------------- | --------- | -------------: | -------: | -------: | ----------: |
-| **Laravel for AArch64**             | `/api/users/1`  | SQLite    | **64,465**     | 0.98 ms  | 1.05 ms  | **2.3 MiB** |
-| Laravel Rust                        | `/api/users/1`  | SQLite    | 17,668         | 3.62 ms  | 3.79 ms  | 31.7 MiB    |
-| Laravel Go                          | `/api/users/1`  | SQLite    | 9,415          | 6.31 ms  | 8.77 ms  | 13.3 MiB    |
-| Laravel (PHP, Octane + FrankenPHP)  | `/api/users/1`  | SQLite    | 950            | 66.66 ms | 91.46 ms | 110.6 MiB   |
-| **Laravel for AArch64**             | `/api/users/1`  | flat file | **119,790**    | 0.52 ms  | 1.03 ms  | **1.7 MiB** |
-| **Laravel for AArch64**             | `/up`           |           | **156,739**    | 0.39 ms  | 0.80 ms  | **2.0 MiB** |
-| Laravel Rust                        | `/up`           |           | 72,454         | 0.89 ms  | 0.99 ms  | 18.5 MiB    |
-| Laravel Go                          | `/up`           |           | 38,265         | 1.67 ms  | 3.96 ms  | 9.9 MiB     |
-| Laravel (PHP, Octane + FrankenPHP)  | `/up`           |           | 1,153          | 56.36 ms | 76.49 ms | 109.9 MiB   |
+| **Laravel for AArch64**             | `/api/users/1`  | SQLite    | **84,847**     | 0.74 ms  | 1.44 ms  | **1.8 MiB** |
+| Laravel Rust                        | `/api/users/1`  | SQLite    | 18,046         | 3.54 ms  | 3.72 ms  | 31.8 MiB    |
+| Laravel Go                          | `/api/users/1`  | SQLite    | 9,426          | 6.30 ms  | 8.76 ms  | 13.1 MiB    |
+| Laravel (PHP, Octane + FrankenPHP)  | `/api/users/1`  | SQLite    | 948            | 66.95 ms | 91.17 ms | 118.2 MiB   |
+| **Laravel for AArch64**             | `/api/users/1`  | flat file | **119,381**    | 0.52 ms  | 1.03 ms  | **1.7 MiB** |
+| **Laravel for AArch64**             | `/up`           |           | **153,493**    | 0.40 ms  | 0.80 ms  | **1.9 MiB** |
+| Laravel Rust                        | `/up`           |           | 68,130         | 0.95 ms  | 1.03 ms  | 18.3 MiB    |
+| Laravel Go                          | `/up`           |           | 38,143         | 1.67 ms  | 3.98 ms  | 9.6 MiB     |
+| Laravel (PHP, Octane + FrankenPHP)  | `/up`           |           | 1,196          | 53.94 ms | 75.00 ms | 115.2 MiB   |
 
-<sub>Run [`20261203T215856Z`](benchmarks/results/20261203T215856Z/), commit `628e3df`, on an EC2 c8g.4xlarge (Graviton4, Neoverse-V2). Every row from the same run; no request failed.</sub>
+<sub>Run [`20261203T222231Z`](benchmarks/results/20261203T222231Z/), commit `f693b04`, on an EC2 c8g.4xlarge (Graviton4, Neoverse-V2). Every row from the same run; no request failed.</sub>
 <!-- /BENCHMARK-RESULTS -->
 
-On `/api/users/1`, the route that reads a database, every framework reads the user from a SQLite database. Laravel for AArch64 serves 3.6 times as many requests as Laravel Rust, at under a third of the median latency, in 2.3 MiB of memory against 31.7 MiB. With its default flat-file driver, where `find()` is a single `pread`, it serves 6.8 times as many.
+On `/api/users/1`, the route that reads a database, every framework reads the user from a SQLite database. Laravel for AArch64 serves 4.7 times as many requests as Laravel Rust, at about a fifth of the median latency, in 1.8 MiB of memory against 31.8 MiB. With its default flat-file driver, where `find()` is a single `pread`, it serves 6.6 times as many.
 
-On `/up` it serves 2.2 times as many. `/up` does almost no work in any of these frameworks, so it mostly measures what each pays per request on the way through the kernel. Each worker is an `epoll` loop that, under load, reads, routes and writes without ever sleeping, so a request costs a `read`, a `writev` and a share of one `epoll_pwait`, and no context switch. The server was prefork until this version: one process per connection, woken for every request. On the same instance that version lost `/up` to Laravel Rust, 45,378 requests per second against 65,529 ([run `20261203T210710Z`](benchmarks/results/20261203T210710Z/)); the event loop is 3.5 times as fast.
+On `/up` it serves 2.3 times as many. `/up` does almost no work in any of these frameworks, so it mostly measures what each pays per request on the way through the kernel. Each worker is an `epoll` loop that, under load, reads, routes and writes without ever sleeping, so a request costs a `read`, a `writev` and a share of one `epoll_pwait`, and no context switch. The server was prefork until this version: one process per connection, woken for every request. On the same instance that version lost `/up` to Laravel Rust, 45,378 requests per second against 65,529 ([run `20261203T210710Z`](benchmarks/results/20261203T210710Z/)); the event loop is 3.4 times as fast.
 
 Caveats:
 

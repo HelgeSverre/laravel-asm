@@ -1,0 +1,10 @@
+GET http://laravel-php:8000/api/users/1
+HTTP/1.1 200 OK
+Access-Control-Allow-Origin: *
+Cache-Control: no-cache, private
+Content-Type: application/json
+Date: Thu, 03 Dec 2026 22:30:49 GMT
+Server: FrankenPHP Caddy
+X-Powered-By: PHP/8.5.13
+Content-Length: 190
+
