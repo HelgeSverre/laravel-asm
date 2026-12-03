@@ -2,6 +2,7 @@ build
 storage/database/*
 storage/framework/sessions/*
 storage/framework/cache/*
+storage/framework/queue
 .git
 .claude
 research
