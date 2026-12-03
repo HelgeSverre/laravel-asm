@@ -888,7 +888,7 @@ The IP address is the address of the TCP peer. Behind a reverse proxy, every cli
 
 Some work does not need to happen while the user waits for a response, such as sending an email. A queued job is stored when it is dispatched and run later by a worker, a separate `queue:work` process.
 
-The application includes one job. `App\Jobs\SendWelcomeEmail` is dispatched when a user is created, through the web form or the API, and writes the welcome email to `storage/logs/mail.log`. The request only stores the job, so its response does not wait for the email.
+The application includes one job. `App\Jobs\SendWelcomeEmail` is dispatched when a user registers or is created through the users form or the API, and writes the welcome email to `storage/logs/mail.log`. The request only stores the job, so its response does not wait for the email.
 
 ### Configuration
 
