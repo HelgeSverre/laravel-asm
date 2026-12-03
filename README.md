@@ -642,8 +642,8 @@ The driver implements the SQLite file format directly, without the SQLite librar
 
 ```bash
 sqlite3 storage/database/database.sqlite 'SELECT id, name, created_at FROM users'
-sqlite3 storage/database/database.sqlite "INSERT INTO users (name, email, created_at, updated_at)
-    VALUES ('Sophie Wilson', 'sophie@example.com', datetime('now'), datetime('now'))"
+sqlite3 storage/database/database.sqlite "INSERT INTO users (name, email, password, created_at, updated_at)
+    VALUES ('Sophie Wilson', 'sophie@example.com', '', datetime('now'), datetime('now'))"
 ```
 
 Rows inserted by another client appear in `User::all()` and `User::find()`. Text longer than its field is cut to the field's size, and a `NULL` timestamp is `null` in JSON and blank in Blade. A timestamp stored as an integer is read as Unix seconds.
@@ -695,6 +695,191 @@ This runs the whole suite against SQLite. The three tests that edit `users.db` b
 Setting `DB_TEST_CRASH=1` makes a write transaction kill its own process right after it writes its first database page, which leaves a hot journal behind. The suite uses it to check that both `sqlite3` and the driver roll such a transaction back.
 
 The driver lives in `framework/src/Database/SQLite/`: `Pager.s` handles the file, locks, page cache, freelist and journal, `BTree.s` the table b-trees, `Record.s` the record format and the conversion to and from structs, and `Connection.s` the schema and the Eloquent entry points.
+
+---
+
+## Authentication
+
+Laravel for AArch64 includes the session authentication of a Laravel Breeze application: registration, login, logout, and a dashboard that only logged-in users can reach. Passwords are stored as bcrypt hashes in the format of PHP's `password_hash()`, so hashes can move between this application and a PHP application in either direction.
+
+### Configuration
+
+The guard logs in the model that is declared `authenticatable`:
+
+```asm
+// app/Models/User.s
+        .include "framework/include/laravel.inc"
+
+        model   User, users
+        field   User, name, STRING, 64
+        field   User, email, STRING, 128
+        field   User, password, STRING, 60, hidden
+        endmodel User
+
+        authenticatable User
+```
+
+`authenticatable` takes the place of the `users` provider in `config/auth.php`. The model needs an `email` field and a `password` field of at least 60 bytes. A field marked `hidden` is left out of `model_json`, `collection_json` and `@json`, as the attributes in a model's `$hidden` property are.
+
+| Variable        | Default | Description                                                                 |
+| --------------- | ------- | --------------------------------------------------------------------------- |
+| `BCRYPT_ROUNDS` | `12`    | The bcrypt cost, from 4 to 31. Each step doubles the time a hash takes.     |
+
+A hash runs on the worker that handles the request, and each worker is a single-threaded event loop. While a worker hashes a password, the other connections assigned to it wait. At cost 12, Laravel's default and the default here, one hash takes about 215 ms in the dev container on Apple Silicon (`htpasswd -B` takes 209 ms for the same cost there), so every registration and every login attempt holds its worker for that long. Choose the cost with that in mind. The test suite sets `BCRYPT_ROUNDS=4`.
+
+When a user logs in with a password whose hash was made at a different cost, the password is hashed again at the configured cost and saved, as Laravel does on login.
+
+The seeder gives every seeded user the password `password`.
+
+### Routes
+
+The routes are those of Breeze's `routes/auth.php`, in `routes/web.s`:
+
+```asm
+        get     "/register",  Auth_RegisteredUserController_create,       register,  RedirectIfAuthenticated
+        post    "/register",  Auth_RegisteredUserController_store,        ,          RedirectIfAuthenticated
+        get     "/login",     Auth_AuthenticatedSessionController_create, login,     RedirectIfAuthenticated
+        post    "/login",     Auth_AuthenticatedSessionController_store,  ,          RedirectIfAuthenticated
+        post    "/logout",    Auth_AuthenticatedSessionController_destroy, logout,   Authenticate
+
+        get     "/dashboard", DashboardController_index,                  dashboard, Authenticate
+```
+
+A route may be left without a name, as `POST /register` and `POST /login` are; `route:list` then prints the action alone.
+
+**Registration** validates the form, creates the user with the password hashed, logs the new user in and redirects to the dashboard:
+
+| Field      | Rules                                              |
+| ---------- | -------------------------------------------------- |
+| `name`     | `required`, `max:64`                               |
+| `email`    | `required`, `lowercase`, `email`, `max:128`, `unique:users` |
+| `password` | `required`, `confirmed`, `min:8`                   |
+
+**Login** validates `email` (`required`, `email`) and `password` (`required`), checks the [throttle](#login-throttling), and calls `Auth::attempt()`. Wrong credentials redirect back with "These credentials do not match our records." on the `email` field and the email address as old input. On success the session is regenerated and the user is sent to `redirect()->intended(route('dashboard'))`.
+
+**Logout** logs the user out, invalidates the session, regenerates the CSRF token and redirects to `/`.
+
+The validation rules used here are available to any form request:
+
+| Rule           | Function                                                                  |
+| -------------- | ------------------------------------------------------------------------- |
+| `min:N`        | `validate_min(value, N, field)`. Strings are measured in UTF-8 characters, as `mb_strlen()` measures them. |
+| `confirmed`    | `validate_confirmed(value, field)`. Compares with `<field>_confirmation`. |
+| `lowercase`    | `validate_lowercase(value, field)`                                        |
+| `unique:table` | `validate_unique(model, column offset, column size, value, field)`        |
+
+### Protecting Routes
+
+`Authenticate` is Laravel's `auth` middleware and `RedirectIfAuthenticated` is `guest`. Add them to a route as you would any route middleware:
+
+```asm
+        get     "/settings", SettingsController_edit, settings.edit, Authenticate
+```
+
+`Authenticate` lets a logged-in user through. A guest is redirected to `route('login')`, and for a `GET` request the URL they asked for, path and query string, is kept in the session as `url.intended`. After a successful login, `intended()` sends the user there once, then forgets it. A request that expects JSON, either under `/api` or with `Accept: application/json`, gets `401` with the body `{"message":"Unauthenticated."}` instead of a redirect.
+
+`RedirectIfAuthenticated` sends a logged-in user to `route('dashboard')`, or to `/` when there is no route of that name, and lets guests through.
+
+Both middleware read the session, so they belong on routes in the `web` group. Routes in the `api` group have no session: `Authenticate` on an API route answers every request with `401`.
+
+### Retrieving the Authenticated User
+
+In Blade:
+
+```blade
+@auth
+<span>{{ auth()->user()->name }}</span>
+<form method="POST" action="{{ route('logout') }}">
+@csrf
+<button type="submit">Log out</button>
+</form>
+@else
+<a href="{{ route('login') }}">Log in</a>
+<a href="{{ route('register') }}">Register</a>
+@endauth
+```
+
+| Syntax                                              | Notes                                                         |
+| --------------------------------------------------- | ------------------------------------------------------------- |
+| `@auth`, `@else`, `@endauth`                        | The first part for a logged-in user, the `@else` part for a guest. |
+| `@guest`, `@else`, `@endguest`                      | The reverse.                                                  |
+| `auth()->check()`, `auth()->guest()`                | `1` or `0`.                                                   |
+| `auth()->id()`                                      | The user's id, or `null` for a guest.                         |
+| `auth()->user()`, `auth()->user()->name`            | The user as a record, or one of its attributes. `null` for a guest. |
+
+`@auth('web')` and `@guest('web')` are accepted; `web` is the only guard. Blocks nest, and an `@else` belongs to the innermost `@if`, `@auth` or `@guest` around it.
+
+In assembly:
+
+| Laravel                                          | Laravel for AArch64                                                      |
+| ------------------------------------------------ | ------------------------------------------------------------------------ |
+| `Auth::user()`                                   | `bl auth_user` → `x0` record, or `0`                                     |
+| `Auth::check()`                                  | `bl auth_check` → `x0`                                                   |
+| `Auth::id()`                                     | `bl auth_id` → `x0`, or `0`                                              |
+| `Auth::attempt(['email' => ..., 'password' => ...])` | `bl auth_attempt` (`x0, x1` email, `x2, x3` password) → `x0` = `1` or `0` |
+| `Auth::login($user)`                             | `bl auth_login` (`x0` record)                                            |
+| `Auth::logout()`                                 | `bl auth_logout`                                                         |
+| `redirect()->intended($default)`                 | `bl auth_redirect_intended` (`x0, x1` default URL)                       |
+| `$request->session()->regenerate()`              | `bl session_regenerate`                                                  |
+| `$request->session()->invalidate()`              | `bl session_invalidate`                                                  |
+| `$request->session()->regenerateToken()`         | `bl session_regenerate_token`                                            |
+
+The user is read from the table once per request, the first time it is asked for. A session whose user has since been deleted is treated as a guest's.
+
+### Sessions and CSRF Tokens
+
+The session keeps the id of the logged-in user. Logging in moves the session to a new id and deletes the file under the old one, so a session id obtained before the login is of no use after it. The login controller then regenerates the session once more, which also gives it a new CSRF token. Logging out empties the session, moves it to a new id, deletes the old file and regenerates the CSRF token.
+
+The `password`, `password_confirmation` and `current_password` inputs are never trimmed, and are never flashed to the session as old input when validation fails, as with Laravel's `TrimStrings` middleware and the exception handler's `$dontFlash`.
+
+### Hashing
+
+Passwords are hashed with bcrypt, implemented in AArch64 in `framework/src/Hashing/Bcrypt.s`. A hash is 60 characters: `$2y$`, the two-digit cost, `$`, 22 characters of salt from 16 bytes of `getrandom(2)`, and 31 characters of hash.
+
+| Laravel                     | Laravel for AArch64                                                       |
+| --------------------------- | ------------------------------------------------------------------------- |
+| `Hash::make($value)`        | `bl password_hash` (`x0, x1` value) → `x0, x1` the hash                   |
+| `Hash::check($value, $hash)` | `bl password_verify` (`x0, x1` value, `x2, x3` hash) → `x0` = `1` or `0` |
+| `Hash::needsRehash($hash)`  | `bl password_needs_rehash` (`x0, x1` hash) → `x0`                         |
+
+```bash
+./armtisan hash:make 'my password'
+./armtisan hash:check 'my password' '$2y$12$...'      # prints true or false; exits 0 or 1
+```
+
+As in PHP:
+
+- `$2y$` and `$2b$` hashes are accepted, since they are the same algorithm. `$2a$`, `$2x$`, costs outside 4 to 31 and malformed hashes are rejected.
+- Only the first 72 bytes of a password are used.
+- The computed hash is compared with the stored one in constant time.
+
+A login with an email address that belongs to no user still computes one hash, against a fixed dummy hash, so the response takes as long as it does for a wrong password.
+
+Blowfish's initial P-array and S-boxes are the first 8,336 hexadecimal digits of the fractional part of π. `tools/gen-blowfish.mjs` computes them with Machin's formula, checks the first and last word of each table against the values published with Blowfish, and writes `framework/src/Hashing/data/blowfish.s`:
+
+```bash
+node tools/gen-blowfish.mjs
+```
+
+### Login Throttling
+
+As in Breeze's `LoginRequest`, a login is refused after five failed attempts within a minute for the same email address and IP address. The sixth attempt fails, even with the right password, with "Too many login attempts. Please try again in N seconds." The count starts at the first failed attempt and lasts 60 seconds, and a successful login clears it.
+
+The throttle key is the lower-cased email address, `|`, and the client's IP address. Counts are kept the way Laravel's file cache store keeps them: one file per key in `storage/framework/cache/`, named after the SHA-1 of the key. Each file holds the number of failed attempts and the time the minute ends. Every read and update of a file holds an `flock` on it, so the workers of one server, and several servers that share the `storage` directory, all count the same attempts. The directory is created when it is first needed.
+
+The IP address is the address of the TCP peer. Behind a reverse proxy, every client therefore shares the proxy's address and its throttle.
+
+### Not Supported
+
+- "Remember me". A login lasts as long as its session, which expires after 120 minutes without a request, and there is no `remember_token`.
+- Email verification, password reset, password confirmation and profile management.
+- API tokens. `web` is the only guard, and API routes have no session.
+- Authorization: gates and policies.
+- Authentication events such as `Registered`, `Login` and `Lockout`.
+- Trusted proxies. `X-Forwarded-For` is not read.
+- A unique index. `unique:users` reads the table, so two registrations with the same email address at the same moment can both succeed.
+- Expiring throttle files. A file whose minute is over is ignored, and deleted only by a successful login for its key.
+- `lowercase` and the throttle key lower-case ASCII letters only, and the throttle key is not transliterated.
 
 ---
 
@@ -900,8 +1085,8 @@ Laravel for AArch64 is in **early development**.
 | `armtisan lint`                            | ✅ Shipped             |
 | `epoll` event loop                         | ✅ Shipped             |
 | SQLite driver                              | ✅ Shipped             |
+| Authentication                             | ✅ Shipped             |
 | Branch Target Identification route guards  | 🗓️ Planned             |
-| Authentication                             | 🗓️ Planned             |
 | Queues                                     | 🗓️ Planned             |
 | Laravel Cloud deployment                   | 💭 Under consideration |
 | x86-64 support                             | 🚫 Not planned         |
