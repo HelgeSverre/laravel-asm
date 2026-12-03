@@ -19,6 +19,7 @@ in_request:     .skip 8
         .text
 
 // kernel_handle(): the request is parsed; build the response into `response` and out_buf.
+// While in_request is set, a full out_buf streams out instead of being cut off.
 // Saves every callee-saved register: an abort (udf) lands back here via abort_sp.
 fn kernel_handle
         save    x19, x20
@@ -34,6 +35,7 @@ fn kernel_handle
         str     x10, [x9]
 
         bl      response_reset
+        bl      stream_reset
         bl      arena_reset
         bl      view_reset
         bl      session_reset
@@ -62,14 +64,7 @@ fn kernel_handle
         str     xzr, [x20, x21, lsl #3]
         la      x9, pipe_idx
         str     xzr, [x9]
-        bl      pipeline_next
-        la      x9, out_overflow        // a body cut off at 1 MiB is not a 200
-        ldr     x9, [x9]
-        cbz     x9, kernel_handle_done
-        lit     x0, x1, "The response is larger than the 1 MiB output buffer."
-        la      x9, abort_message
-        stp     x0, x1, [x9]
-        abort   507
+        bl      pipeline_next           // a body past 1 MiB has started streaming (out_spill)
 
         .global kernel_handle_done
 kernel_handle_done:

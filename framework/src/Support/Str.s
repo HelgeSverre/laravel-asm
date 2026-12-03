@@ -344,20 +344,19 @@ leaf out_reset
         str     xzr, [x9]
         ret
 
-// out_bytes(x0 src, x1 n). Truncates at 1 MiB and raises out_overflow: the kernel turns that into a 507.
+// out_bytes(x0 src, x1 n). Touches x0, x2, x9-x13 and q16 only. In a request, a body that
+// outgrows the 1 MiB buffer streams out in chunks (out_spill, Response.s); anywhere else it is
+// cut off at 1 MiB and out_overflow is raised.
 leaf out_bytes
         la      x9, out_len
         ldr     x10, [x9]
         mov     x12, #OUT_CAP
         sub     x13, x12, x10
         cmp     x1, x13
-        csel    x2, x1, x13, ls
-        b.ls    4f
-        la      x11, out_overflow
-        mov     x14, #1
-        str     x14, [x11]
-4:      add     x11, x10, x2
+        b.hi    out_bytes_slow          // a tail call: out_bytes_slow returns to our caller
+        add     x11, x10, x1
         str     x11, [x9]
+        mov     x2, x1
         la      x9, out_buf
         add     x9, x9, x10
 1:      cmp     x2, #16
@@ -373,22 +372,152 @@ leaf out_bytes
         b       2b
 3:      ret
 
-// out_char(w0 c)
+// out_char(w0 c). Touches x9-x12 only.
 leaf out_char
         la      x9, out_len
         ldr     x10, [x9]
         mov     x12, #OUT_CAP
         cmp     x10, x12
-        b.hs    1f
+        b.hs    out_char_slow
         la      x11, out_buf
         strb    w0, [x11, x10]
         add     x10, x10, #1
         str     x10, [x9]
         ret
-1:      la      x9, out_overflow
+
+// The slow paths run once per mebibyte at most. They keep every register the leaves keep, and
+// all of the vector registers: out_html holds its five comparison masks across out_bytes.
+        .macro  scratch_push
+        sub     sp, sp, #656
+        stp     x0, x1, [sp]
+        stp     x2, x3, [sp, #16]
+        stp     x4, x5, [sp, #32]
+        stp     x6, x7, [sp, #48]
+        stp     x8, x9, [sp, #64]
+        stp     x10, x11, [sp, #80]
+        stp     x12, x13, [sp, #96]
+        stp     x14, x15, [sp, #112]
+        stp     x16, x17, [sp, #128]
+        stp     q0, q1, [sp, #144]
+        stp     q2, q3, [sp, #176]
+        stp     q4, q5, [sp, #208]
+        stp     q6, q7, [sp, #240]
+        stp     q8, q9, [sp, #272]
+        stp     q10, q11, [sp, #304]
+        stp     q12, q13, [sp, #336]
+        stp     q14, q15, [sp, #368]
+        stp     q16, q17, [sp, #400]
+        stp     q18, q19, [sp, #432]
+        stp     q20, q21, [sp, #464]
+        stp     q22, q23, [sp, #496]
+        stp     q24, q25, [sp, #528]
+        stp     q26, q27, [sp, #560]
+        stp     q28, q29, [sp, #592]
+        stp     q30, q31, [sp, #624]
+        .endm
+
+        .macro  scratch_pop
+        ldp     x0, x1, [sp]
+        ldp     x2, x3, [sp, #16]
+        ldp     x4, x5, [sp, #32]
+        ldp     x6, x7, [sp, #48]
+        ldp     x8, x9, [sp, #64]
+        ldp     x10, x11, [sp, #80]
+        ldp     x12, x13, [sp, #96]
+        ldp     x14, x15, [sp, #112]
+        ldp     x16, x17, [sp, #128]
+        ldp     q0, q1, [sp, #144]
+        ldp     q2, q3, [sp, #176]
+        ldp     q4, q5, [sp, #208]
+        ldp     q6, q7, [sp, #240]
+        ldp     q8, q9, [sp, #272]
+        ldp     q10, q11, [sp, #304]
+        ldp     q12, q13, [sp, #336]
+        ldp     q14, q15, [sp, #368]
+        ldp     q16, q17, [sp, #400]
+        ldp     q18, q19, [sp, #432]
+        ldp     q20, q21, [sp, #464]
+        ldp     q22, q23, [sp, #496]
+        ldp     q24, q25, [sp, #528]
+        ldp     q26, q27, [sp, #560]
+        ldp     q28, q29, [sp, #592]
+        ldp     q30, q31, [sp, #624]
+        add     sp, sp, #656
+        .endm
+
+// out_bytes_slow(x0 src, x1 n): out_bytes for bytes that do not fit. Fill the buffer, spill it,
+// repeat. Returns as out_bytes does: x0 past the source, x1 = n, x2 = 0.
+fn out_bytes_slow
+        scratch_push
+        save    x19, x20
+        save    x21, x22
+        mov     x19, x0                 // what is left to copy
+        mov     x20, x1                 // and how much
+        add     x21, x0, x1             // the x0 to return
+1:      la      x9, out_len
+        ldr     x10, [x9]
+        mov     x12, #OUT_CAP
+        sub     x22, x12, x10           // room
+        cmp     x20, x22
+        csel    x2, x20, x22, ls
+        add     x11, x10, x2
+        str     x11, [x9]
+        la      x0, out_buf
+        add     x0, x0, x10
+        mov     x1, x19
+        add     x19, x19, x2
+        sub     x20, x20, x2
+        bl      memcpy
+        cbz     x20, 8f
+        la      x9, in_request
+        ldr     x9, [x9]
+        cbz     x9, 7f                  // a console command: cut it off
+        bl      out_spill
+        b       1b
+7:      la      x9, out_overflow
         mov     x10, #1
         str     x10, [x9]
-        ret
+8:      str     x21, [sp, #32]          // the saved x0
+        str     xzr, [sp, #48]          // the saved x2
+        restore x21, x22
+        restore x19, x20
+        scratch_pop
+        ret_fn
+
+// out_char_slow(w0 c): out_char on a full buffer
+fn out_char_slow
+        scratch_push
+        la      x9, in_request
+        ldr     x9, [x9]
+        cbz     x9, 7f
+        bl      out_spill
+        ldr     x0, [sp]                // the character
+        la      x9, out_len
+        ldr     x10, [x9]
+        la      x11, out_buf
+        strb    w0, [x11, x10]
+        add     x10, x10, #1
+        str     x10, [x9]
+        b       8f
+7:      la      x9, out_overflow
+        mov     x10, #1
+        str     x10, [x9]
+8:      scratch_pop
+        ret_fn
+
+// out_reserve(x0 n): make room for n bytes now, so no flush can fall inside what comes next
+fn out_reserve
+        la      x9, out_len
+        ldr     x10, [x9]
+        mov     x12, #OUT_CAP
+        sub     x13, x12, x10
+        cmp     x0, x13
+        b.ls    9f
+        la      x9, in_request
+        ldr     x9, [x9]
+        cbz     x9, 9f
+        bl      out_spill
+9:      ret_fn
 
 // out_spaces(x0 n)
 fn out_spaces
@@ -720,6 +849,8 @@ fn out_datetime
 fn out_iso8601
         save    x19, x20
         mov     x19, x0
+        mov     x0, #28                 // the T is swapped in afterwards: keep it in the buffer
+        bl      out_reserve
         mov     w0, #'"'
         bl      out_char
         mov     x0, x19

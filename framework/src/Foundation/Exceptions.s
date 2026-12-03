@@ -138,6 +138,9 @@ fn exception_handler
         la      x9, in_request
         ldr     x9, [x9]
         cbz     x9, .Lconsole
+        la      x9, stream_state        // the status line is already out: it cannot change now
+        ldr     x9, [x9]
+        cbnz    x9, .Lmid_stream
 
         // ---- in a request: render the error and land in kernel_handle ----
         bl      out_reset
@@ -173,6 +176,13 @@ fn exception_handler
         mov     sp, x9
         b       kernel_handle_done
 
+.Lmid_stream:                           // cut the body off: no last chunk, and the connection closes
+        la      x9, stream_failed
+        mov     x10, #1
+        str     x10, [x9]
+        bl      out_reset
+        b       .Lland
+
         // ---- in a console command: print and exit ----
 .Lconsole:
         cmp     x25, #KIND_DD
@@ -199,6 +209,9 @@ fn exception_handler
         la      x9, in_request
         ldr     x9, [x9]
         cbz     x9, 7f
+        la      x9, stream_state
+        ldr     x9, [x9]
+        cbnz    x9, .Lmid_stream
         bl      out_reset
         mov     x0, #500
         bl      response_status

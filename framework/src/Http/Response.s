@@ -1,6 +1,13 @@
 // framework/src/Http/Response.s
 //
 // Illuminate\Http\Response. The body is the output buffer (out_buf); headers collect in hdr_buf.
+//
+// A body that fits the 1 MiB buffer leaves with its headers in one writev, with a Content-Length.
+// One that outgrows it streams: the first time the buffer fills, the status line and headers go
+// out with Transfer-Encoding: chunked, and every full buffer after that is one chunk. As with
+// PHP's "headers already sent", headers set after that point are not sent, so middleware sets
+// its headers before `next`. HTTP/1.0 has no chunked encoding: the body runs until the server
+// closes the connection.
 
         .include "framework/include/laravel.inc"
 
@@ -14,6 +21,13 @@ hdr_buf:        .skip HDR_CAP
 head_buf:       .skip HDR_CAP + 512
 iov:            .skip 32
 send_sent:      .skip 8                 // bytes the last short write got out
+        .global stream_state
+stream_state:   .skip 8                 // 0 buffered, 1 chunked, 2 until close (HTTP/1.0)
+        .global stream_failed
+stream_failed:  .skip 8                 // the client is gone or too far behind: close it after
+stream_quiet:   .skip 8                 // HEAD or 204: headers only, no body bytes
+stream_iov:     .skip 64
+chunk_line:     .skip 32
 
         .text
 
@@ -146,14 +160,14 @@ fn status_text
 3:      ldp     x0, x1, [x9, #8]
         ret_fn
 
-// response_send(x0 fd, x1 keepalive) -> x0 = 0 when all of it went out, 1 when the socket
-// took only part (x1 = bytes left: response_copy_rest saves them), negative on an error.
-// One writev: status line + headers in head_buf, the body straight from out_buf.
-fn response_send
+// response_head(x0 mode, x1 keepalive) -> x0 = length of the status line and headers, written
+// to head_buf. Mode 0: Content-Length; 1: Transfer-Encoding: chunked; 2: neither, and the body
+// ends when the connection closes.
+fn response_head
         save    x19, x20
         save    x21, x22
         save    x23, x24
-        mov     x19, x0
+        mov     x19, x0                 // mode
         mov     x20, x1
         la      x21, head_buf
         mov     x22, x21                // cursor
@@ -197,6 +211,7 @@ fn response_send
         mov     x0, x22
         bl      memcpy
         add     x22, x22, x24
+        cbnz    x19, 7f
         lit     x1, x2, "\r\nContent-Length: "
         mov     x24, x2
         mov     x0, x22
@@ -207,7 +222,15 @@ fn response_send
         mov     x1, x22
         bl      u64_to_dec
         add     x22, x22, x0
-        mov     w9, #'\r'
+        b       71f
+7:      cmp     x19, #1
+        b.ne    71f
+        lit     x1, x2, "\r\nTransfer-Encoding: chunked"
+        mov     x24, x2
+        mov     x0, x22
+        bl      memcpy
+        add     x22, x22, x24
+71:     mov     w9, #'\r'
         strb    w9, [x22], #1
         mov     w9, #'\n'
         strb    w9, [x22], #1
@@ -227,9 +250,26 @@ fn response_send
         strb    w9, [x22], #1
         mov     w9, #'\n'
         strb    w9, [x22], #1
+        sub     x0, x22, x21
+        restore x23, x24
+        restore x21, x22
+        restore x19, x20
+        ret_fn
 
+// response_send(x0 fd, x1 keepalive) -> x0 = 0 when all of it went out, 1 when the socket
+// took only part (x1 = bytes left: response_copy_rest saves them), negative on an error.
+// One writev: status line + headers in head_buf, the body straight from out_buf.
+fn response_send
+        save    x19, x20
+        save    x21, x22
+        save    x23, x24
+        mov     x19, x0
+        mov     x20, x1
+        mov     x0, #0                  // with a Content-Length
+        bl      response_head
+        mov     x10, x0
+        la      x21, head_buf
         la      x9, iov
-        sub     x10, x22, x21
         stp     x21, x10, [x9]
         la      x11, out_buf
         la      x12, out_len
@@ -326,3 +366,151 @@ fn response_copy_rest
         restore x21, x22
         restore x19, x20
         ret_fn
+
+// ---------------------------------------------------------------------------------------------
+// Streaming: a body larger than the output buffer
+// ---------------------------------------------------------------------------------------------
+
+// stream_reset(): every request starts buffered
+leaf stream_reset
+        la      x9, stream_state
+        str     xzr, [x9]
+        la      x9, stream_failed
+        str     xzr, [x9]
+        la      x9, stream_quiet
+        str     xzr, [x9]
+        ret
+
+// out_spill(): the output buffer is full in the middle of a request. The first time, the status
+// line and headers go out; after that, every call sends the buffer as one chunk and empties it.
+// STREAM_TEST_ABORT=1 aborts with a 500 right after the first chunk, for the test suite.
+fn out_spill
+        save    x19, x20
+        save    x21, x22
+        la      x19, request
+        mov     x21, #0                 // 1 if this call starts the stream
+        la      x9, stream_state
+        ldr     x10, [x9]
+        cbnz    x10, 2f
+        mov     x21, #1
+        ldr     x11, [x19, #REQ_version]
+        mov     x10, #1                 // HTTP/1.1: chunked
+        cbnz    x11, 1f
+        mov     x10, #2                 // HTTP/1.0: no length, and close at the end
+        str     xzr, [x19, #REQ_keepalive]
+1:      str     x10, [x9]
+        ldr     x11, [x19, #REQ_head]   // HEAD, or a 204: nothing after the headers
+        la      x12, response
+        ldr     x12, [x12, #RES_status]
+        cmp     x12, #204
+        cset    x12, eq
+        orr     x11, x11, x12
+        la      x12, stream_quiet
+        str     x11, [x12]
+        mov     x0, x10
+        ldr     x1, [x19, #REQ_keepalive]
+        bl      response_head
+        la      x9, stream_iov
+        la      x10, head_buf
+        stp     x10, x0, [x9]
+        mov     x0, x9
+        mov     x1, #1
+        bl      stream_queue
+2:      la      x9, out_len
+        ldr     x20, [x9]
+        mov     x0, #0                  // not the last chunk
+        bl      stream_chunk
+        la      x9, out_len
+        str     xzr, [x9]
+        cbz     x21, 9f
+        lit     x0, x1, "STREAM_TEST_ABORT"
+        mov     x2, #0
+        bl      env_int
+        cbz     x0, 9f
+        abort   500
+9:      restore x21, x22
+        restore x19, x20
+        ret_fn
+
+// stream_end(): the response is complete. Send what is left in the buffer and, when chunked,
+// the zero-length chunk that ends the body.
+fn stream_end
+        mov     x0, #1
+        bl      stream_chunk
+        la      x9, out_len
+        str     xzr, [x9]
+        ret_fn
+
+// stream_chunk(x0 last): queue out_buf as a chunk (with the terminating chunk when last)
+fn stream_chunk
+        save    x19, x20
+        save    x21, x22
+        mov     x19, x0
+        la      x9, stream_failed
+        ldr     x9, [x9]
+        cbnz    x9, 9f                  // nobody to send it to
+        la      x9, stream_quiet
+        ldr     x9, [x9]
+        cbnz    x9, 9f
+        la      x9, out_len
+        ldr     x20, [x9]
+        la      x21, stream_iov
+        mov     x22, #0                 // iovecs used
+        la      x9, stream_state
+        ldr     x9, [x9]
+        cmp     x9, #1
+        b.ne    5f
+        cbz     x20, 2f                 // chunked: "<size in hex>\r\n" data "\r\n"
+        mov     x0, x20
+        la      x1, chunk_line
+        bl      hex_line
+        la      x9, chunk_line
+        stp     x9, x0, [x21]
+        la      x9, out_buf
+        stp     x9, x20, [x21, #16]
+        lit     x9, x10, "\r\n"
+        stp     x9, x10, [x21, #32]
+        mov     x22, #3
+2:      cbz     x19, 8f
+        lit     x9, x10, "0\r\n\r\n"
+        add     x11, x21, x22, lsl #4
+        stp     x9, x10, [x11]
+        add     x22, x22, #1
+        b       8f
+5:      cbz     x20, 8f                 // until close: the bytes as they are
+        la      x9, out_buf
+        stp     x9, x20, [x21]
+        mov     x22, #1
+8:      cbz     x22, 9f
+        mov     x0, x21
+        mov     x1, x22
+        bl      stream_queue
+9:      restore x21, x22
+        restore x19, x20
+        ret_fn
+
+// hex_line(x0 n, x1 dst) -> x0 = length of "<n in lower-case hex>\r\n" written to dst. n > 0.
+leaf hex_line
+        clz     x9, x0
+        mov     x10, #63
+        sub     x9, x10, x9
+        lsr     x9, x9, #2              // the index of the top hex digit
+        add     x11, x9, #1             // digits
+        la      x12, hex_line_digits
+1:      and     x13, x0, #15
+        ldrb    w13, [x12, x13]
+        strb    w13, [x1, x9]
+        lsr     x0, x0, #4
+        subs    x9, x9, #1
+        b.pl    1b
+        mov     w13, #'\r'
+        strb    w13, [x1, x11]
+        add     x11, x11, #1
+        mov     w13, #'\n'
+        strb    w13, [x1, x11]
+        add     x0, x11, #1
+        ret
+
+        .section .rodata
+hex_line_digits:
+        .ascii  "0123456789abcdef"

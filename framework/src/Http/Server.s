@@ -12,6 +12,8 @@
         .set NEVENTS, 128
         .set ACCEPT_BURST, 64           // accepts per wake-up, so one worker can't take them all
         .set IDLE_SECONDS, 5            // keep-alive and stalled writes
+        .set PENDING_MAX, 0x4000000     // 64 MiB of unsent response per connection, then close it
+        .set PENDING_MIN, 0x100000      // a streamed response's first pending buffer
 
         // per-connection state, indexed by fd
         .set C_len, 0                   // bytes in the connection's buffer
@@ -21,6 +23,7 @@
         .set C_out_len, 32
         .set C_out_off, 40
         .set C_flags, 48
+        .set C_out_cap, 56              // bytes mapped at C_out
         .set C_SIZE, 64
         .set CF_OPEN, 1
         .set CF_CLOSE_AFTER, 2          // close once the pending output is flushed
@@ -506,7 +509,7 @@ fn conn_close
         mov     x20, x0
         ldr     x0, [x20, #C_out]
         cbz     x0, 1f
-        ldr     x1, [x20, #C_out_len]
+        ldr     x1, [x20, #C_out_cap]
         syscall SYS_munmap
 1:      stp     xzr, xzr, [x20, #C_len]
         stp     xzr, xzr, [x20, #C_out]
@@ -687,6 +690,9 @@ fn conn_respond
         save    x19, x20
         save    x21, x22
         mov     x19, x0
+        la      x9, stream_state
+        ldr     x9, [x9]
+        cbnz    x9, .Lstreamed
         bl      response_send           // -> x0, and x1 = bytes left when pending
         cmp     x0, #1
         b.ne    9f
@@ -707,6 +713,8 @@ fn conn_respond
         str     x22, [x20, #C_out]
         str     x21, [x20, #C_out_len]
         str     xzr, [x20, #C_out_off]
+        str     x21, [x20, #C_out_cap]
+.Lwait_writable:
         mrs     x9, cntvct_el0
         str     x9, [x20, #C_seen]
         mov     x0, #EPOLLOUT
@@ -717,9 +725,83 @@ fn conn_respond
 9:      restore x21, x22
         restore x19, x20
         ret_fn
+.Lstreamed:                             // the head and the first chunks are already out or queued
+        bl      stream_end
+        la      x9, stream_failed
+        ldr     x10, [x9]
+        bl      stream_reset
+        mov     x0, #-1
+        cbnz    x10, 9b                 // the stream broke off: close the connection
+        mov     x0, x19
+        bl      conn_of
+        mov     x20, x0
+        ldr     x9, [x20, #C_out]
+        mov     x0, #0
+        cbz     x9, 9b
+        b       .Lwait_writable
 
-// conn_writable(x0 fd): push out pending bytes; once done, go back to reading
-fn conn_writable
+// stream_queue(x0 iov, x1 iovcnt): send bytes of a streamed response on the request's
+// connection, behind anything still pending. What the socket will not take now is kept in the
+// connection's pending output, which grows up to PENDING_MAX. Past that, or on a write error,
+// the stream has failed: the rest of the response is dropped and the connection closed after.
+fn stream_queue
+        save    x19, x20
+        save    x21, x22
+        save    x23, x24
+        mov     x19, x0
+        mov     x20, x1
+        la      x9, stream_failed
+        ldr     x9, [x9]
+        cbnz    x9, 9f
+        la      x9, request
+        ldr     x21, [x9, #REQ_fd]
+        mov     x0, x21
+        bl      conn_of
+        mov     x22, x0
+        mov     x23, #0                 // bytes of these iovecs already sent
+        ldr     x9, [x22, #C_out]
+        cbz     x9, 2f
+        mov     x0, x21                 // pending first, in order
+        bl      pending_drain
+        tbnz    x0, #63, 8f
+        cbnz    x0, 5f                  // still pending: these go behind it
+2:      mov     x0, x21
+        mov     x1, x19
+        mov     x2, x20
+        syscall SYS_writev
+        cmn     x0, #EAGAIN
+        b.ne    3f
+        mov     x0, #0
+3:      tbnz    x0, #63, 8f
+        mov     x23, x0
+        mov     x9, #0                  // all of it?
+        mov     x10, #0
+4:      cmp     x9, x20
+        b.hs    41f
+        add     x11, x19, x9, lsl #4
+        ldr     x11, [x11, #8]
+        add     x10, x10, x11
+        add     x9, x9, #1
+        b       4b
+41:     cmp     x23, x10
+        b.hs    9f
+5:      mov     x0, x22
+        mov     x1, x19
+        mov     x2, x20
+        mov     x3, x23
+        bl      pending_append
+        cbz     x0, 9f
+8:      la      x9, stream_failed
+        mov     x10, #1
+        str     x10, [x9]
+9:      restore x23, x24
+        restore x21, x22
+        restore x19, x20
+        ret_fn
+
+// pending_drain(x0 fd) -> x0 = 0 when the pending output is all sent (and unmapped), 1 when
+// some is left, negative on an error
+fn pending_drain
         save    x19, x20
         mov     x19, x0
         bl      conn_of
@@ -732,8 +814,8 @@ fn conn_writable
         mov     x0, x19
         syscall SYS_write
         cmn     x0, #EAGAIN
-        b.eq    9f
-        tbnz    x0, #63, 8f
+        b.eq    7f
+        tbnz    x0, #63, 9f
         ldr     x9, [x20, #C_out_off]
         add     x9, x9, x0
         str     x9, [x20, #C_out_off]
@@ -741,11 +823,121 @@ fn conn_writable
         str     x10, [x20, #C_seen]
         ldr     x10, [x20, #C_out_len]
         cmp     x9, x10
-        b.lo    9f
+        b.lo    7f
         ldr     x0, [x20, #C_out]       // all sent
-        mov     x1, x10
+        ldr     x1, [x20, #C_out_cap]
         syscall SYS_munmap
         str     xzr, [x20, #C_out]
+        mov     x0, #0
+        b       9f
+7:      mov     x0, #1
+9:      restore x19, x20
+        ret_fn
+
+// pending_append(x0 conn, x1 iov, x2 iovcnt, x3 skip) -> x0 = 0, or 1 when it would pass
+// PENDING_MAX or no memory is left. Appends the iovecs' bytes, less the first `skip`.
+fn pending_append
+        save    x19, x20
+        save    x21, x22
+        save    x23, x24
+        mov     x19, x0
+        mov     x20, x1
+        mov     x21, x2
+        mov     x22, x3
+        mov     x9, #0                  // x23 = bytes to add
+        mov     x23, #0
+1:      cmp     x9, x21
+        b.hs    2f
+        add     x10, x20, x9, lsl #4
+        ldr     x10, [x10, #8]
+        add     x23, x23, x10
+        add     x9, x9, #1
+        b       1b
+2:      sub     x23, x23, x22
+        ldr     x0, [x19, #C_out]
+        cbnz    x0, 4f
+        mov     x24, #PENDING_MIN       // a fresh buffer
+        cmp     x23, x24
+        csel    x24, x23, x24, hi
+        mov     x9, #PENDING_MAX
+        cmp     x24, x9
+        b.hi    8f
+        mov     x0, #0
+        mov     x1, x24
+        mov     x2, #(PROT_READ | PROT_WRITE)
+        mov     x3, #(MAP_PRIVATE | MAP_ANONYMOUS)
+        mov     x4, #-1
+        mov     x5, #0
+        syscall SYS_mmap
+        tbnz    x0, #63, 8f
+        str     x0, [x19, #C_out]
+        str     xzr, [x19, #C_out_len]
+        str     xzr, [x19, #C_out_off]
+        str     x24, [x19, #C_out_cap]
+        b       6f
+4:      ldr     x9, [x19, #C_out_off]   // drop what has been sent, keep the rest at the start
+        cbz     x9, 5f
+        ldr     x10, [x19, #C_out_len]
+        sub     x2, x10, x9
+        str     x2, [x19, #C_out_len]
+        str     xzr, [x19, #C_out_off]
+        add     x1, x0, x9
+        bl      memcpy                  // forward: safe while dst < src
+5:      ldr     x10, [x19, #C_out_len]
+        add     x10, x10, x23           // needed
+        ldr     x1, [x19, #C_out_cap]
+        cmp     x10, x1
+        b.ls    6f
+        lsl     x2, x1, #1              // double it, or more if that is not enough
+        cmp     x2, x10
+        csel    x2, x2, x10, hs
+        mov     x9, #PENDING_MAX
+        cmp     x2, x9
+        b.hi    8f
+        mov     x24, x2
+        ldr     x0, [x19, #C_out]
+        mov     x3, #MREMAP_MAYMOVE
+        syscall SYS_mremap
+        tbnz    x0, #63, 8f
+        str     x0, [x19, #C_out]
+        str     x24, [x19, #C_out_cap]
+6:      ldr     x24, [x19, #C_out]      // copy the iovecs in, skipping what was sent
+        ldr     x9, [x19, #C_out_len]
+        add     x24, x24, x9
+        add     x9, x9, x23
+        str     x9, [x19, #C_out_len]
+7:      cbz     x21, 9f
+        ldp     x1, x2, [x20], #16
+        sub     x21, x21, #1
+        cmp     x22, x2
+        b.lo    71f
+        sub     x22, x22, x2            // all of this one went out already
+        b       7b
+71:     add     x1, x1, x22
+        sub     x2, x2, x22
+        mov     x22, #0
+        mov     x0, x24
+        add     x24, x24, x2
+        bl      memcpy
+        b       7b
+8:      mov     x0, #1
+        b       91f
+9:      mov     x0, #0
+91:     restore x23, x24
+        restore x21, x22
+        restore x19, x20
+        ret_fn
+
+// conn_writable(x0 fd): push out pending bytes; once done, go back to reading
+fn conn_writable
+        save    x19, x20
+        mov     x19, x0
+        bl      conn_of
+        mov     x20, x0
+        mov     x0, x19
+        bl      pending_drain
+        tbnz    x0, #63, 8f
+        cbnz    x0, 9f                  // more to go
         ldr     x9, [x20, #C_flags]
         tbnz    x9, #1, 8f              // CF_CLOSE_AFTER
         mov     x0, #EPOLLIN

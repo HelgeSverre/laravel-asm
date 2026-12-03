@@ -45,6 +45,7 @@
         .set SYS_listen, 201
         .set SYS_setsockopt, 208
         .set SYS_munmap, 215
+        .set SYS_mremap, 216
         .set SYS_clone, 220
         .set SYS_mmap, 222
         .set SYS_accept4, 242
@@ -79,6 +80,7 @@
         .set PROT_WRITE, 2
         .set MAP_PRIVATE, 2
         .set MAP_ANONYMOUS, 0x20
+        .set MREMAP_MAYMOVE, 1
 
         .set AF_INET, 2
         .set AF_INET6, 10
