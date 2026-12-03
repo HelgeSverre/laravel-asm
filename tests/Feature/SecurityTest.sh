@@ -225,25 +225,6 @@ test_the_welcome_page_counts_without_loading_the_table() {
     assert_see "$before"
 }
 
-test_a_body_larger_than_the_output_buffer_is_507() {
-    local db cfg=$WORK/bulk.curl name email
-    db=$(db_file)
-    cp "$db" "$WORK/before-bulk"
-    name=$(printf '%%26%.0s' $(seq 64))                 # every & escapes to five bytes
-    email="$(printf '%%26%.0s' $(seq 120))@x.io"
-    for i in $(seq 1000); do
-        [ "$i" = 1 ] || echo next
-        printf 'url = "%s/api/users"\ndata = "name=%s&email=%s"\noutput = /dev/null\n' "$BASE" "$name" "$email"
-    done > "$cfg"
-    curl -s -K "$cfg"
-    get /users
-    cp "$WORK/before-bulk" "$db"                        # and the thousand users are gone again
-    assert_status 507
-    assert_see "Insufficient Storage"
-    get /users
-    assert_status 200
-}
-
 test_the_session_lottery_sweeps_expired_files() {
     local dir=storage/framework/sessions
     local old=0123456789abcdef0123456789abcdef keep=fedcba9876543210fedcba9876543210

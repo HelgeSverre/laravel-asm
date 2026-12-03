@@ -30,7 +30,7 @@ artisan() { "$BIN" "$@"; }
 artisan migrate:fresh --seed >/dev/null 2>&1 || true
 artisan serve >"$WORK/serve.log" 2>&1 &
 SERVER=$!
-trap 'kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null' EXIT
+trap 'kill $SERVER ${BIG_PIDS:-} 2>/dev/null; wait $SERVER 2>/dev/null' EXIT   # BIG_PIDS: StreamingTest's instances
 for _ in $(seq 50); do
     curl -s -o /dev/null "$BASE/up" && break
     sleep 0.05
