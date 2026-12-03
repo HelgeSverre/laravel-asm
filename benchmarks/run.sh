@@ -3,7 +3,7 @@
 #
 #   ./armtisan benchmark [framework ...]        or        bash benchmarks/run.sh [framework ...]
 #
-# Frameworks: laravel-asm laravel-rust laravel-go laravel-php (default: all four).
+# Frameworks: laravel-asm laravel-asm-sqlite laravel-rust laravel-go laravel-php (default: all five).
 # Endpoints:  /up and /api/users/1 (the seeded "Test User", as JSON).
 #
 # Every server runs in its own linux/arm64 container with the same limits, on a user-defined network;
@@ -41,7 +41,7 @@ OHA_IMAGE=${OHA_IMAGE:-ghcr.io/hatoo/oha:1.17.0}
 NETWORK=laravel-bench
 TOOLS=laravel-bench-tools
 SAMPLER=lb-sampler
-ALL_FRAMEWORKS="laravel-asm laravel-rust laravel-go laravel-php"
+ALL_FRAMEWORKS="laravel-asm laravel-asm-sqlite laravel-rust laravel-go laravel-php"
 # kind:path:slug. kind picks the check in lib/verify.sh; slug names the results directory.
 ENDPOINTS="up:/up:up user:/api/users/1:api-users-1"
 
@@ -49,12 +49,21 @@ say() { printf '\n   \033[44;37m INFO \033[0m %s\n' "$*"; }
 warn() { printf '\n   \033[43;30m WARN \033[0m %s\n' "$*" >&2; }
 die() { printf '\n   \033[41;37m ERROR \033[0m %s\n\n' "$*" >&2; exit 1; }
 
-image_of() { echo "laravel-bench-${1#laravel-}"; }
+image_of() {
+    case $1 in
+        laravel-asm-sqlite) echo laravel-bench-asm ;; # the same image, with DB_CONNECTION=sqlite
+        *) echo "laravel-bench-${1#laravel-}" ;;
+    esac
+}
 
 # Per-framework `docker run` arguments, one per line
 run_args_of() {
     case $1 in
         laravel-asm) [ -z "$ASM_WORKERS" ] || printf '%s\n' -e "WORKERS=$ASM_WORKERS" ;;
+        laravel-asm-sqlite)
+            printf '%s\n' -e DB_CONNECTION=sqlite
+            [ -z "$ASM_WORKERS" ] || printf '%s\n' -e "WORKERS=$ASM_WORKERS"
+            ;;
         # Laravel Rust and Go only answer the host in APP_URL in production (TrustHosts)
         laravel-rust) printf '%s\n' -e "APP_URL=http://laravel-rust:8000" ;;
         laravel-go) printf '%s\n' -e "APP_URL=http://laravel-go:8000" ;;
@@ -67,7 +76,7 @@ tools() { docker run --rm --network "$NETWORK" -v "$BENCH/lib:/bench/lib:ro" "$@
 build_image() { # build_image FRAMEWORK LOGFILE
     local fw=$1 log=$2
     case $fw in
-        laravel-asm)
+        laravel-asm | laravel-asm-sqlite)
             { bash ./armtisan build &&
                 docker build --platform linux/arm64 --progress=plain --build-context armtisan=build \
                     -t laravel-bench-asm "$BENCH/images/laravel-asm"; } > "$log" 2>&1

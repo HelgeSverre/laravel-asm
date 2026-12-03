@@ -11,6 +11,7 @@ version() { sed -n "s/^$2=//p" "$out/$1/versions.txt" 2> /dev/null | head -1; }
 label() {
     case $1 in
         laravel-asm) echo "laravel-asm" ;;
+        laravel-asm-sqlite) echo "laravel-asm (SQLite)" ;;
         laravel-rust) echo "Laravel Rust" ;;
         laravel-go) echo "Laravel Go" ;;
         laravel-php) echo "Laravel PHP (Octane + FrankenPHP)" ;;
@@ -248,6 +249,10 @@ for fw in $frameworks; do
 - **laravel-asm**: \`FROM scratch\` with \`build/armtisan\` (from \`./armtisan build\`), an empty \`storage/\` tree and a static AArch64 entrypoint (\`benchmarks/images/laravel-asm/entrypoint.s\`) that runs \`armtisan migrate:fresh --seed\`, then \`armtisan serve\`. Its workers ($(meta asm_workers)) are forked processes, each an \`epoll\` event loop over many keep-alive connections.
 EOF
             ;;
+        laravel-asm-sqlite) cat << EOF
+- **laravel-asm (SQLite)**: the laravel-asm image with \`DB_CONNECTION=sqlite\`. \`migrate:fresh --seed\` writes \`storage/database/database.sqlite\`, and every Eloquent call goes through laravel-asm's SQLite driver: the SQLite 3 file format implemented in assembly, with SQLite's \`fcntl\` locks and no SQL. \`find()\` is a b-tree lookup by rowid under a \`SHARED\` lock.
+EOF
+            ;;
         laravel-rust) cat << EOF
 - **Laravel Rust**: generated inside the image build by the official installer (\`curl -fsSL https://laravel.com/install.sh | sh\`, \`laravel new bench --rust\`), then switched to SQLite and given \`GET /api/users/{user}\` (route model binding, \`Json<User>\`) and a seeder for the same ten users (\`benchmarks/images/laravel-rust/app/\`). \`cargo build --release\` with \`lto = "thin"\` and \`codegen-units = 1\`, as in Laravel's own benchmark app. \`APP_ENV=production\`, \`APP_DEBUG=false\`; \`APP_URL\` names the container so that the production host check (\`TrustHosts\`) accepts the requests.
 EOF
@@ -267,7 +272,7 @@ cat << EOF
 
 ## Caveats
 
-- **Flat file against SQLite.** laravel-asm's users route reads a fixed-width record from a flat file under \`storage/database/\`. The Laravel frameworks query SQLite through their ORMs. These aren't the same work.
+- **Flat file against SQLite.** The laravel-asm row reads a fixed-width record from a flat file under \`storage/database/\`. The Laravel frameworks query SQLite through their ORMs and the SQLite library. These aren't the same work.$(case " $frameworks " in *" laravel-asm-sqlite "*) echo " The laravel-asm (SQLite) row reads the same kind of file the Laravel frameworks do, a SQLite 3 database, but through its own driver: no SQL is parsed or planned." ;; esac)
 - **\`/up\` isn't the same page everywhere.** laravel-asm answers with a static page from a route outside the middleware groups. Laravel Rust's and Laravel Go's health routes run before any middleware. Laravel PHP's goes through the router and global middleware, dispatches \`DiagnosingHealth\` and renders a Blade view. Body sizes are in the verification output above.
 $(if [ -n "$(meta host_instance)" ]; then
     echo "- **One vCPU of a larger instance.** Laravel measured on a 1-vCPU AWS Graviton instance with the load generator on another machine. Here each server gets one pinned vCPU of a $(meta host_instance), and the load generator runs on other vCPUs of the same instance, so the network path is the loopback bridge rather than a VPC."
