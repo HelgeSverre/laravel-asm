@@ -241,6 +241,30 @@ test_the_guest_middleware_sends_a_user_to_the_dashboard() {
     redirected_to /dashboard
 }
 
+test_a_deleted_users_session_is_a_guests() {
+    register 'Leaving' 'leaving@example.com' 'leaving-soon' 'leaving-soon'
+    get /api/users
+    local id
+    id=$(grep -o '"id":[0-9]*,"name":"Leaving"' <<< "$BODY" | grep -o '[0-9]*' | head -1)
+    get /dashboard
+    assert_status 200
+    request DELETE "/api/users/$id"
+    assert_status 204
+    get /dashboard
+    redirected_to /login
+}
+
+test_a_login_rehashes_a_password_made_at_another_cost() {
+    serve_also 8086 BCRYPT_ROUNDS=5                     # the seeded hashes are cost 4
+    BASE=http://127.0.0.1:8086 log_in 'test@example.com' 'password'
+    stop_also
+    redirected_to /dashboard
+    grep -aqF '$2y$05$' "$(db_file)" || fail "the hash was not made again at cost 5"
+    rm -f "$JAR"
+    log_in 'test@example.com' 'password'
+    redirected_to /dashboard
+}
+
 test_the_session_id_changes_on_login_and_on_logout() {
     local before after_login after_logout token
     get /login
