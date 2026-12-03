@@ -751,7 +751,7 @@ fn HelloCommand_handle
 DB_CONNECTION=sqlite ./armtisan test     # everything, against SQLite
 ```
 
-GitHub Actions runs the build, the linter and the suite on every push and pull request, once per database driver, on native AArch64 runners ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)).
+GitHub Actions runs the build, the linter and the suite on every push and pull request, once per database driver, on native AArch64 runners ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)). Their CPUs (Neoverse N2 and V3) have pointer authentication, so every signed return in the suite is checked.
 
 The suite in `tests/Feature/` is plain Bash. The runner creates a scratch storage directory, runs `migrate:fresh --seed`, boots the real binary with four workers and sends real HTTP requests with `curl`. Nothing is mocked. A test is a function whose name starts with `test_`:
 
