@@ -10,7 +10,8 @@
         .balign 16
         .global response
 response:       .skip 64
-hdr_buf:        .skip HDR_CAP
+        .global hdr_buf
+hdr_buf:        .skip HDR_CAP                   // the session rewrites its cookie here on regenerate()
 head_buf:       .skip HDR_CAP + 512
 iov:            .skip 32
 send_sent:      .skip 8                 // bytes the last short write got out

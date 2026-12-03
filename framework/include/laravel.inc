@@ -43,6 +43,7 @@
         .set SYS_socket, 198
         .set SYS_bind, 200
         .set SYS_listen, 201
+        .set SYS_getpeername, 205
         .set SYS_setsockopt, 208
         .set SYS_munmap, 215
         .set SYS_clone, 220
@@ -181,7 +182,8 @@
         .set MD_size, 40                // record size in bytes
         .set MD_nfields, 48
         .set MD_fields, 56
-        .set MD_SIZE, 64
+        .set MD_hidden, 64              // $hidden: bit n set = field n stays out of JSON
+        .set MD_SIZE, 72
 
 // A model field: 40 bytes
         .set FD_name, 0
@@ -493,10 +495,12 @@ kernel_middleware:
 //   model User, users
 //   field User, name, STRING, 64
 //   field User, email, STRING, 128
+//   field User, password, STRING, 60, hidden
 //   endmodel User
 //
 // Defines User_SIZE and one offset per field (User_name, ...). Include the model file wherever
 // you use it: the tables are emitted in a COMDAT group, so the linker keeps exactly one copy.
+// A field marked `hidden` is left out of the model's JSON, like Laravel's $hidden.
 // ---------------------------------------------------------------------------------------------
 
         .macro  __field_entry model, name, type, size, offset
@@ -512,6 +516,7 @@ kernel_middleware:
         .macro  model name, table
         .set    \name\()_SIZE, REC_HEADER
         .set    \name\()_NFIELDS, 0
+        .set    \name\()_HIDDEN, 0
         .set    \name\()_id, REC_id
         .set    \name\()_created_at, REC_created_at
         .set    \name\()_updated_at, REC_updated_at
@@ -534,9 +539,16 @@ kernel_middleware:
         .popsection
         .endm
 
-        .macro  field model, name, type, size=8
+        .macro  field model, name, type, size=8, flag
         .set    \model\()_\name, \model\()_SIZE
         .set    \model\()_\name\()_SIZE, \size
+        .ifnb   \flag
+        .ifc    \flag, hidden
+        .set    \model\()_HIDDEN, \model\()_HIDDEN | (1 << \model\()_NFIELDS)
+        .else
+        .error  "field \model, \name: the only flag a field takes is hidden"
+        .endif
+        .endif
         __field_entry \model, \name, FT_\type, \size, \model\()_\name
         .set    \model\()_SIZE, \model\()_SIZE + ((\size + 7) & ~7)
         .set    \model\()_NFIELDS, \model\()_NFIELDS + 1
@@ -553,6 +565,25 @@ kernel_middleware:
         .quad   \name\()_label, \name\()_label_end - \name\()_label
         .quad   \name\()_table, \name\()_table_end - \name\()_table
         .quad   \name\()_path, \name\()_SIZE, \name\()_NFIELDS, \name\()_fields
+        .quad   \name\()_HIDDEN
+        .popsection
+        .endm
+
+// authenticatable User: the model the session guard logs in (config/auth.php's users provider).
+// It needs an email and a password field; the password holds a bcrypt hash.
+        .set AP_model, 0
+        .set AP_email, 8
+        .set AP_email_size, 16
+        .set AP_password, 24
+        .set AP_password_size, 32
+        .macro  authenticatable model
+        .pushsection .rodata.auth_provider, "aG", %progbits, auth_provider, comdat
+        .balign 8
+        .global auth_provider
+auth_provider:
+        .quad   \model\()_model
+        .quad   \model\()_email, \model\()_email_SIZE
+        .quad   \model\()_password, \model\()_password_SIZE
         .popsection
         .endm
 

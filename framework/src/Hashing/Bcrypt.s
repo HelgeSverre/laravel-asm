@@ -467,6 +467,37 @@ fn password_verify
 9:      restore x19, x20
         ret_fn
 
+// password_verify_dummy(x0 password, x1 len): the work of a failed Hash::check at today's cost,
+// for a login whose email matches no user: the response then takes as long either way, and its
+// timing does not tell which emails have accounts
+fn password_verify_dummy
+        save    x19, x20
+        save    x21, x22
+        mov     x19, x0
+        mov     x20, x1
+        bl      bcrypt_cost
+        mov     x21, x0
+        la      x22, setting_buf        // "$2y$NN$" and a salt of zeros
+        lit     x1, x2, "$2y$00$......................"
+        mov     x0, x22
+        bl      memcpy
+        mov     x9, #10
+        udiv    x10, x21, x9
+        msub    x11, x10, x9, x21
+        add     w10, w10, #'0'
+        add     w11, w11, #'0'
+        strb    w10, [x22, #4]
+        strb    w11, [x22, #5]
+        mov     x0, x19
+        mov     x1, x20
+        mov     x2, x22
+        mov     x3, #SETTING_LEN
+        la      x4, check_buf
+        bl      bcrypt_crypt
+        restore x21, x22
+        restore x19, x20
+        ret_fn
+
 // password_needs_rehash(x0 hash, x1 len) -> x0 = Hash::needsRehash($hash): 1 unless it is a $2y$
 // hash at today's cost
 fn password_needs_rehash

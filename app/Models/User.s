@@ -7,4 +7,7 @@
         model   User, users
         field   User, name, STRING, 64
         field   User, email, STRING, 128
+        field   User, password, STRING, 60, hidden
         endmodel User
+
+        authenticatable User

@@ -109,9 +109,9 @@ test_sqlite_create_find_all_delete() {
 
 test_sqlite_rows_from_sqlite3_reach_the_app() {
     sq_fresh cli
-    sq "INSERT INTO users (name, email, created_at, updated_at) VALUES ('Sophie Wilson', 'sophie@example.com', '2026-01-02 03:04:05', '2026-01-02 03:04:06');"
-    sq "INSERT INTO users (name, email) VALUES ('No Dates', 'nodates@example.com');"
-    sq "INSERT INTO users (id, name, email, created_at, updated_at) VALUES (500, 'Far Away', 'far@example.com', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);"
+    sq "INSERT INTO users (name, email, password, created_at, updated_at) VALUES ('Sophie Wilson', 'sophie@example.com', '', '2026-01-02 03:04:05', '2026-01-02 03:04:06');"
+    sq "INSERT INTO users (name, email, password) VALUES ('No Dates', 'nodates@example.com', '');"
+    sq "INSERT INTO users (id, name, email, password, created_at, updated_at) VALUES (500, 'Far Away', 'far@example.com', '', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);"
     sq_serve
     api GET /api/users/11
     assert_status 200
@@ -143,9 +143,9 @@ test_sqlite_rows_from_the_app_reach_sqlite3() {
     created=$(sq 'SELECT created_at FROM users WHERE id = 11;')
     [[ $created =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}$ ]] || fail "created_at was [$created]"
     assert_equals "$created" "$(sq "SELECT datetime('$created');")"
-    assert_equals 'CREATE TABLE IF NOT EXISTS "users" ("id" integer primary key not null, "name" varchar not null, "email" varchar not null, "created_at" datetime, "updated_at" datetime);' \
+    assert_equals 'CREATE TABLE IF NOT EXISTS "users" ("id" integer primary key not null, "name" varchar not null, "email" varchar not null, "password" varchar not null, "created_at" datetime, "updated_at" datetime);' \
         "$(sq '.schema users')"
-    assert_equals 'CREATE TABLE "users" ("id" integer primary key not null, "name" varchar not null, "email" varchar not null, "created_at" datetime, "updated_at" datetime)' \
+    assert_equals 'CREATE TABLE "users" ("id" integer primary key not null, "name" varchar not null, "email" varchar not null, "password" varchar not null, "created_at" datetime, "updated_at" datetime)' \
         "$(sq "SELECT sql FROM sqlite_schema WHERE name = 'users';")"
     assert_equals '4096|UTF-8|delete|0' "$(sq 'PRAGMA page_size; PRAGMA encoding; PRAGMA journal_mode; PRAGMA freelist_count;' | tr '\n' '|' | sed 's/|$//')"
     # the header: change counter == version-valid-for, and the in-header size is the file's
@@ -161,7 +161,7 @@ test_sqlite_rows_from_the_app_reach_sqlite3() {
 
 test_sqlite_overflow_pages_are_read_and_freed() {
     sq_fresh overflow
-    sq "INSERT INTO users (name, email, created_at, updated_at) VALUES (replace(hex(zeroblob(4500)), '0', 'x'), 'long@example.com', '2026-01-02 03:04:05', NULL);"
+    sq "INSERT INTO users (name, email, password, created_at, updated_at) VALUES (replace(hex(zeroblob(4500)), '0', 'x'), 'long@example.com', '', '2026-01-02 03:04:05', NULL);"
     local before
     before=$(sq 'PRAGMA page_count;')
     [ "$before" -ge 4 ] || fail "9000 bytes took only $before pages"
@@ -212,7 +212,7 @@ test_sqlite_twenty_thousand_inserts_reach_depth_three_and_survive_spread_deletes
     sq_run_streams
     sq_stop
     assert_equals "201x2000 " "$CODES"
-    sq "INSERT INTO users (name, email) VALUES ('From the CLI', 'cli@example.com');"
+    sq "INSERT INTO users (name, email, password) VALUES ('From the CLI', 'cli@example.com', '');"
     sq_ok
     rm -f "$SQ_DB"
 }
@@ -252,7 +252,7 @@ test_sqlite_sqlite3_and_the_app_write_at_the_same_time() {
     sq_serve
     local i cli
     (for i in $(seq 300); do
-        echo "INSERT INTO users (name, email, created_at, updated_at) VALUES ('cli $i', 'cli$i@example.com', datetime('now'), datetime('now'));"
+        echo "INSERT INTO users (name, email, password, created_at, updated_at) VALUES ('cli $i', 'cli$i@example.com', '', datetime('now'), datetime('now'));"
     done | sqlite3 -cmd '.timeout 20000' "$SQ_DB") &
     cli=$!
     sq_curl_posts 300 4 app
@@ -276,7 +276,7 @@ PRAGMA cache_size = 1;
 BEGIN;
 UPDATE users SET name = 'clobbered';
 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
-INSERT INTO users (name, email) SELECT 'filler ' || i, 'filler' || i || '@example.com' FROM n;
+INSERT INTO users (name, email, password) SELECT 'filler ' || i, 'filler' || i || '@example.com', '' FROM n;
 .system sleep 20
 SQL
     pid=$!
@@ -379,8 +379,8 @@ test_sqlite_what_the_driver_refuses_it_refuses_out_loud() {
 test_sqlite_a_tree_sqlite3_built_and_pruned_is_read_and_written() {
     sq_fresh built "$(shm_dir)"
     sq "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
-        INSERT INTO users (name, email, created_at, updated_at)
-        SELECT substr(hex(randomblob(32)), 1 + abs(random()) % 63), lower(hex(randomblob(1 + i % 50))) || '@example.com',
+        INSERT INTO users (name, email, password, created_at, updated_at)
+        SELECT substr(hex(randomblob(32)), 1 + abs(random()) % 63), lower(hex(randomblob(1 + i % 50))) || '@example.com', '',
                CASE WHEN i % 5 = 0 THEN 1700000000 ELSE datetime(1700000000 + i * 60, 'unixepoch') END, NULL
         FROM n;
         DELETE FROM users WHERE id % 3 = 0;"          # freeblocks, and sqlite3's own rebalancing

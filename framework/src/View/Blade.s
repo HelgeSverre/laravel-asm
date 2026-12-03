@@ -6,11 +6,13 @@
 //   {{ $expr }}  {!! $expr !!}  {{-- comment --}}  @@ escapes
 //   @extends @section @endsection @yield @include
 //   @if @else @endif  @foreach @endforeach  @forelse @empty @endforelse
+//   @auth @else @endauth  @guest @else @endguest
 //   @csrf @method @json @dd
 //
 // Expressions: $var, $var->attribute, $loop->iteration|index|count|first|last, 'strings',
 // numbers, csrf_token(), count($c), route('name', $param), session('key'), config('app.name'),
-// now(), elapsed(). In @if, a leading ! negates.
+// now(), elapsed(), auth()->check()|guest()|id()|user(), auth()->user()->attribute.
+// In @if, a leading ! negates.
 
         .include "framework/include/laravel.inc"
 
@@ -233,14 +235,40 @@ fn trimmed
 2:      sub     x1, x1, x0
         ret_fn
 
+// cond_depth(x0 name, x1 len) -> x0 = +1 for @if, @auth and @guest, -1 for the directives that
+// close them, else 0. An @else belongs to the innermost of these blocks.
+fn cond_depth
+        save    x19, x20
+        save    x21, x22
+        mov     x19, x0
+        mov     x20, x1
+        la      x21, cond_directives
+1:      ldp     x2, x3, [x21]
+        cbz     x2, 8f
+        mov     x0, x19
+        mov     x1, x20
+        bl      memeq
+        cbnz    x0, 2f
+        add     x21, x21, #24
+        b       1b
+2:      ldr     x0, [x21, #16]
+        b       9f
+8:      mov     x0, #0
+9:      restore x21, x22
+        restore x19, x20
+        ret_fn
+
 // find_directive(x0 p, x1 end, x2 open, x3 olen, x4 close, x5 clen, x6 mid, x7 mlen)
-//   -> x0 = '@' of the matching close (0 if none), x1 = '@' of a depth-0 mid (0 if none)
+//   -> x0 = '@' of the matching close (0 if none), x1 = '@' of a depth-0 mid (0 if none).
+// A mid inside a nested @if, @auth or @guest belongs to that block, not this one.
 fn find_directive
         save    x19, x20
         save    x21, x22
         save    x23, x24
         save    x25, x26
         save    x27, x28
+        sub     sp, sp, #16             // [sp] the identifier's length, [sp, #8] cond_depth
+        str     xzr, [sp, #8]
         mov     x19, x0
         mov     x20, x1
         mov     x21, x2
@@ -261,23 +289,26 @@ fn find_directive
 2:      add     x0, x19, #1
         mov     x1, x20
         bl      ident_len
-        mov     x9, x0                  // identifier length
-        str     x9, [sp, #-16]!
+        str     x0, [sp]                // identifier length
+        mov     x1, x0
         add     x0, x19, #1
-        mov     x1, x9
+        bl      cond_depth
+        ldr     x9, [sp, #8]
+        add     x9, x9, x0
+        str     x9, [sp, #8]
+        add     x0, x19, #1
+        ldr     x1, [sp]
         mov     x2, x21
         mov     x3, x22
         bl      memeq
-        ldr     x9, [sp]
         cbz     x0, 3f
         add     x27, x27, #1
         b       7f
 3:      add     x0, x19, #1
-        mov     x1, x9
+        ldr     x1, [sp]
         mov     x2, x23
         mov     x3, x24
         bl      memeq
-        ldr     x9, [sp]
         cbz     x0, 4f
         cbz     x27, 9f                 // the close we were looking for
         sub     x27, x27, #1
@@ -285,25 +316,26 @@ fn find_directive
 4:      cbnz    x27, 7f
         cbnz    x28, 7f
         cbz     x26, 7f
+        ldr     x9, [sp, #8]
+        cbnz    x9, 7f                  // inside another conditional block
         add     x0, x19, #1
-        mov     x1, x9
+        ldr     x1, [sp]
         mov     x2, x25
         mov     x3, x26
         bl      memeq
-        ldr     x9, [sp]
         cbz     x0, 7f
         mov     x28, x19
-7:      add     sp, sp, #16
+7:      ldr     x9, [sp]
         add     x19, x19, #1
         add     x19, x19, x9
         b       1b
 8:      mov     x0, #0
         mov     x1, x28
         b       10f
-9:      add     sp, sp, #16
-        mov     x0, x19
+9:      mov     x0, x19
         mov     x1, x28
-10:     restore x27, x28
+10:     add     sp, sp, #16
+        restore x27, x28
         restore x25, x26
         restore x23, x24
         restore x21, x22
@@ -361,6 +393,7 @@ fn eval
         if_prefix "now()", .Lnow
         if_prefix "elapsed()", .Lelapsed
         if_prefix "old(", .Lold
+        if_prefix "auth()->", .Lauth
         b       .Lnull
 
 .Lvariable:
@@ -393,6 +426,7 @@ fn eval
         b       .Lnull
 .Lattribute:
         ldp     x23, x24, [x22, #24]    // record, model
+.Lattribute_of:                         // x23 record, x24 model, x19/x21 the attribute's name
         mov     x0, x24
         mov     x1, x19
         mov     x2, x21
@@ -528,6 +562,48 @@ fn eval
         mov     x2, x1
         mov     x1, x0
         mov     x0, #VT_STRING
+        b       .Lout
+.Lauth:
+        add     x19, x19, #8            // auth()->
+        if_prefix "check()", .Lauth_check
+        if_prefix "guest()", .Lauth_guest
+        if_prefix "id()", .Lauth_id
+        if_prefix "user()", .Lauth_user
+        b       .Lnull
+.Lauth_check:
+        bl      auth_check
+        mov     x1, x0
+        b       .Lint
+.Lauth_guest:
+        bl      auth_check
+        eor     x1, x0, #1
+        b       .Lint
+.Lauth_id:
+        bl      auth_id
+        cbz     x0, .Lnull              // a guest's id is null
+        mov     x1, x0
+        b       .Lint
+.Lauth_user:
+        add     x19, x19, #6
+        bl      auth_user
+        cbz     x0, .Lnull
+        mov     x23, x0
+        la      x9, auth_provider
+        ldr     x24, [x9, #AP_model]
+        mov     x0, x19
+        mov     x1, x20
+        lit     x2, x3, "->"
+        bl      prefix_is
+        cbz     x0, 6f
+        add     x19, x19, #2            // auth()->user()->attribute
+        mov     x0, x19
+        mov     x1, x20
+        bl      ident_len
+        mov     x21, x0
+        b       .Lattribute_of
+6:      mov     x0, #VT_RECORD
+        mov     x1, x23
+        mov     x2, x24
         b       .Lout
 .Lnow:
         mov     x0, #VT_NOW
@@ -1172,6 +1248,74 @@ fn d_if
         restore x19, x20
         ret_fn
 
+// @auth ... @else ... @endauth: the first part for a logged-in user. @auth('web') names the
+// guard; there is only the one.
+fn d_auth
+        mov     x2, #1
+        lit     x3, x4, "auth"
+        lit     x5, x6, "endauth"
+        bl      auth_block
+        ret_fn
+
+// @guest ... @else ... @endguest: the first part for a guest
+fn d_guest
+        mov     x2, #0
+        lit     x3, x4, "guest"
+        lit     x5, x6, "endguest"
+        bl      auth_block
+        ret_fn
+
+// auth_block(x0 after the name, x1 end, x2 1 = @auth / 0 = @guest, x3 open, x4 olen, x5 close,
+// x6 clen) -> x0 = after the closing directive
+fn auth_block
+        save    x19, x20
+        save    x21, x22
+        save    x23, x24
+        save    x25, x26
+        mov     x19, x0
+        mov     x20, x1
+        mov     x21, x2
+        mov     x22, x3
+        mov     x23, x4
+        mov     x24, x5
+        mov     x25, x6
+        bl      paren_args              // ('web'), if there is one
+        cbz     x0, 1f
+        mov     x19, x2
+1:      bl      auth_check
+        eor     x26, x0, x21
+        eor     x26, x26, #1            // take the first part?
+        mov     x0, x19
+        mov     x1, x20
+        mov     x2, x22
+        mov     x3, x23
+        mov     x4, x24
+        mov     x5, x25
+        lit     x6, x7, "else"
+        bl      find_directive
+        cbz     x0, 9f
+        mov     x22, x0                 // the closing directive
+        mov     x23, x1                 // @else, or 0
+        cbz     x26, 2f
+        mov     x0, x19                 // the first part
+        cmp     x23, #0
+        csel    x1, x23, x22, ne
+        bl      render_range
+        b       8f
+2:      cbz     x23, 8f
+        add     x0, x23, #5             // the @else part
+        mov     x1, x22
+        bl      render_range
+8:      add     x0, x22, #1             // after the closing directive
+        add     x0, x0, x25
+        b       10f
+9:      mov     x0, #0
+10:     restore x25, x26
+        restore x23, x24
+        restore x21, x22
+        restore x19, x20
+        ret_fn
+
 // loop_parse(x0 inside, x1 inside_end) -> x0 type .. x3 (the collection), x4 = var name, x5 = len
 fn loop_parse
         save    x19, x20
@@ -1416,10 +1560,30 @@ directives:
         directive_entry yield, d_yield
         directive_entry include, d_include
         directive_entry if, d_if
+        directive_entry auth, d_auth
+        directive_entry guest, d_guest
         directive_entry foreach, d_foreach
         directive_entry forelse, d_forelse
         directive_entry error, d_error
         directive_entry section, d_skip_args
         directive_entry endsection, d_skip
         directive_entry extends, d_skip_args
+        .quad   0
+
+// cond_depth's table: name, length, how it moves the depth
+        .balign 8
+cond_directives:
+        .macro  cond_entry name, delta
+        .pushsection .rodata.lit, "a"
+.Lc\@:  .ascii  "\name"
+.Lce\@:
+        .popsection
+        .quad   .Lc\@, .Lce\@ - .Lc\@, \delta
+        .endm
+        cond_entry if, 1
+        cond_entry auth, 1
+        cond_entry guest, 1
+        cond_entry endif, -1
+        cond_entry endauth, -1
+        cond_entry endguest, -1
         .quad   0
