@@ -11,6 +11,63 @@ request:        .skip REQ_SIZE
 
         .text
 
+// head_is_clean(x0 p, x1 end) -> x0 = 1 if every line ends in CRLF, there are no bare CRs or
+// LFs, no control characters but HTAB, and no folded (obs-fold) header lines.
+leaf head_is_clean
+1:      cmp     x0, x1
+        b.hs    9f
+        ldrb    w9, [x0], #1
+        cmp     w9, #'\r'
+        b.eq    2f
+        cmp     w9, #'\t'
+        b.eq    1b
+        cmp     w9, #0x20
+        b.lo    8f                      // a bare LF, NUL or other control character
+        cmp     w9, #0x7f
+        b.eq    8f
+        b       1b
+2:      cmp     x0, x1                  // CR must be followed by LF
+        b.hs    8f
+        ldrb    w9, [x0], #1
+        cmp     w9, #'\n'
+        b.ne    8f
+        cmp     x0, x1                  // and the next line must not start with whitespace
+        b.hs    9f
+        ldrb    w9, [x0]
+        cmp     w9, #' '
+        b.eq    8f
+        cmp     w9, #'\t'
+        b.eq    8f
+        b       1b
+8:      mov     x0, #0
+        ret
+9:      mov     x0, #1
+        ret
+
+// contains_ci(x0 p, x1 n, x2 needle, x3 nlen) -> x0 = 1 if p contains needle, ignoring case
+fn contains_ci
+        save    x19, x20
+        save    x21, x22
+        mov     x19, x0
+        mov     x20, x1
+        mov     x21, x2
+        mov     x22, x3
+1:      cmp     x20, x22
+        b.lo    8f
+        mov     x0, x19
+        mov     x1, x22
+        mov     x2, x21
+        mov     x3, x22
+        bl      memieq
+        cbnz    x0, 9f
+        add     x19, x19, #1
+        sub     x20, x20, #1
+        b       1b
+8:      mov     x0, #0
+9:      restore x21, x22
+        restore x19, x20
+        ret_fn
+
 // request_parse(x0 buf, x1 head_len) -> x0 = 0, or the status code to answer with (400, 501).
 // head_len includes the blank line. Fills `request`; REQ_body_len holds Content-Length.
 fn request_parse
@@ -26,7 +83,13 @@ fn request_parse
         str     xzr, [x21, #REQ_body_len]
         str     xzr, [x21, #REQ_query_len]
         str     xzr, [x21, #REQ_head]
+        mov     x9, #-1                 // no Content-Length yet
+        str     x9, [x21, #REQ_body_len]
         mov     x25, #-1                // Connection header: -1 none, 0 close, 1 keep-alive
+        mov     x0, x19
+        mov     x1, x20
+        bl      head_is_clean
+        cbz     x0, .Lbad
 
         // METHOD SP
         mov     x0, x19
@@ -80,7 +143,15 @@ fn request_parse
         bl      memchr
         cmp     x0, #8
         b.ne    .Lbad
-        ldrb    w9, [x19, #7]           // HTTP/1.x
+        mov     x0, x19                 // HTTP/1.0 or HTTP/1.1, nothing else
+        mov     x1, #7
+        lit     x2, x3, "HTTP/1."
+        bl      memeq
+        cbz     x0, .Lbad
+        ldrb    w9, [x19, #7]
+        sub     w10, w9, #'0'
+        cmp     w10, #1
+        b.hi    .Lbad
         cmp     w9, #'1'
         cset    x9, eq
         str     x9, [x21, #REQ_version]
@@ -107,7 +178,17 @@ fn request_parse
         cmp     x0, #1
         b.lt    .Lbad
         mov     x24, x0                 // name length
-        add     x26, x19, x0
+        mov     x9, #0                  // no whitespace in a field name (RFC 9112 5.1)
+32:     cmp     x9, x24
+        b.hs    33f
+        ldrb    w10, [x19, x9]
+        cmp     w10, #' '
+        b.eq    .Lbad
+        cmp     w10, #'\t'
+        b.eq    .Lbad
+        add     x9, x9, #1
+        b       32b
+33:     add     x26, x19, x0
         add     x26, x26, #1            // value start
 3:      cmp     x26, x23                // trim leading whitespace
         b.hs    4f
@@ -129,7 +210,10 @@ fn request_parse
 6:      sub     x22, x10, x26           // value length
         ldr     x9, [x21, #REQ_nheaders]
         cmp     x9, #REQ_MAX_HEADERS
-        b.hs    7f
+        b.lo    34f
+        mov     x0, #431                // Request Header Fields Too Large
+        b       .Lout
+34:
         add     x10, x21, #REQ_headers
         add     x10, x10, x9, lsl #5
         stp     x19, x24, [x10]
@@ -146,6 +230,9 @@ fn request_parse
         mov     x1, x22
         bl      dec_to_u64
         cbz     x1, .Lbad
+        ldr     x9, [x21, #REQ_body_len] // a second Content-Length is a smuggling attempt
+        cmn     x9, #1
+        b.ne    .Lbad
         str     x0, [x21, #REQ_body_len]
         b       .Lnext
 8:      // Connection
@@ -154,10 +241,10 @@ fn request_parse
         lit     x2, x3, "connection"
         bl      memieq
         cbz     x0, 9f
-        mov     x0, x26
+        mov     x0, x26                 // "keep-alive, close" closes
         mov     x1, x22
         lit     x2, x3, "close"
-        bl      memieq
+        bl      contains_ci
         mov     x25, #0
         cbnz    x0, .Lnext
         mov     x25, #1
@@ -175,6 +262,10 @@ fn request_parse
         b       .Lheader
 
 .Ldone:
+        ldr     x9, [x21, #REQ_body_len] // no Content-Length: no body
+        cmn     x9, #1
+        csel    x9, xzr, x9, eq
+        str     x9, [x21, #REQ_body_len]
         ldr     x9, [x21, #REQ_version] // keep-alive: HTTP/1.1 unless "close", 1.0 only if asked
         cmp     x25, #-1
         csel    x9, x9, x25, eq
@@ -335,100 +426,306 @@ fn form_find
         restore x19, x20
         ret_fn
 
+// js_ws(x0 p, x1 end) -> x0 = the first byte that is not JSON whitespace
+leaf js_ws
+1:      cmp     x0, x1
+        b.hs    2f
+        ldrb    w9, [x0]
+        cmp     w9, #' '
+        b.eq    3f
+        cmp     w9, #'\t'
+        b.eq    3f
+        cmp     w9, #'\n'
+        b.eq    3f
+        cmp     w9, #'\r'
+        b.ne    2f
+3:      add     x0, x0, #1
+        b       1b
+2:      ret
+
+// js_string_end(x0 p, after the opening quote, x1 end) -> x0 = the closing quote, or 0
+leaf js_string_end
+1:      cmp     x0, x1
+        b.hs    8f
+        ldrb    w9, [x0]
+        cmp     w9, #'"'
+        b.eq    9f
+        cmp     w9, #'\\'
+        b.ne    2f
+        add     x0, x0, #1              // skip the escaped character
+2:      add     x0, x0, #1
+        b       1b
+8:      mov     x0, #0
+9:      ret
+
+// js_skip_value(x0 p, x1 end) -> x0 = just past the value (a string, object, array or bare
+// literal), or 0 if the input ends first
+fn js_skip_value
+        save    x19, x20
+        save    x21, x22
+        mov     x19, x0
+        mov     x20, x1
+        mov     x21, #0                 // nesting depth
+1:      cmp     x19, x20
+        b.hs    8f
+        ldrb    w9, [x19]
+        cmp     w9, #'"'
+        b.ne    2f
+        add     x0, x19, #1
+        mov     x1, x20
+        bl      js_string_end
+        cbz     x0, 8f
+        add     x19, x0, #1
+        cbz     x21, 9f                 // a top-level string is the whole value
+        b       1b
+2:      cmp     w9, #'{'
+        b.eq    3f
+        cmp     w9, #'['
+        b.ne    4f
+3:      add     x21, x21, #1
+        add     x19, x19, #1
+        b       1b
+4:      cmp     w9, #'}'
+        b.eq    5f
+        cmp     w9, #']'
+        b.ne    6f
+5:      cbz     x21, 9f                 // ends a bare literal; not ours to consume
+        sub     x21, x21, #1
+        add     x19, x19, #1
+        cbz     x21, 9f
+        b       1b
+6:      cbnz    x21, 7f
+        cmp     w9, #','                // a bare literal ends at , or whitespace
+        b.eq    9f
+        cmp     w9, #' '
+        b.eq    9f
+        cmp     w9, #'\t'
+        b.eq    9f
+        cmp     w9, #'\n'
+        b.eq    9f
+        cmp     w9, #'\r'
+        b.eq    9f
+7:      add     x19, x19, #1
+        b       1b
+8:      mov     x0, #0
+        b       10f
+9:      mov     x0, x19
+10:     restore x21, x22
+        restore x19, x20
+        ret_fn
+
+// js_hex4(x0 p) -> x0 = the value of four hex digits, or -1
+leaf js_hex4
+        mov     x10, #0
+        mov     x11, #4
+1:      ldrb    w9, [x0], #1
+        sub     w12, w9, #'0'
+        cmp     w12, #9
+        b.ls    2f
+        orr     w9, w9, #0x20
+        sub     w12, w9, #'a'
+        cmp     w12, #5
+        b.hi    8f
+        add     w12, w12, #10
+2:      lsl     x10, x10, #4
+        orr     x10, x10, x12
+        subs    x11, x11, #1
+        b.ne    1b
+        mov     x0, x10
+        ret
+8:      mov     x0, #-1
+        ret
+
+// js_unescape(x0 p, x1 end) -> x0, x1 = the string's contents, unescaped into the arena.
+// \uXXXX becomes UTF-8, so \u0000 is a real NUL byte (and validation turns it away).
+fn js_unescape
+        save    x19, x20
+        save    x21, x22
+        mov     x19, x0
+        mov     x20, x1
+        sub     x0, x20, x19
+        add     x0, x0, #4
+        bl      arena_alloc
+        mov     x21, x0
+        mov     x22, x0
+1:      cmp     x19, x20
+        b.hs    9f
+        ldrb    w9, [x19], #1
+        cmp     w9, #'\\'
+        b.ne    7f
+        cmp     x19, x20
+        b.hs    9f
+        ldrb    w9, [x19], #1
+        mov     w10, #'\n'
+        cmp     w9, #'n'
+        csel    w9, w10, w9, eq
+        mov     w10, #'\t'
+        cmp     w9, #'t'
+        csel    w9, w10, w9, eq
+        mov     w10, #'\r'
+        cmp     w9, #'r'
+        csel    w9, w10, w9, eq
+        mov     w10, #8
+        cmp     w9, #'b'
+        csel    w9, w10, w9, eq
+        mov     w10, #12
+        cmp     w9, #'f'
+        csel    w9, w10, w9, eq
+        cmp     w9, #'u'
+        b.ne    7f
+        sub     x10, x20, x19
+        cmp     x10, #4
+        b.lo    9f
+        mov     x0, x19
+        bl      js_hex4
+        tbnz    x0, #63, 9f
+        add     x19, x19, #4
+        cmp     x0, #0x80
+        b.hs    2f
+        strb    w0, [x22], #1
+        b       1b
+2:      cmp     x0, #0x800
+        b.hs    3f
+        lsr     w9, w0, #6
+        orr     w9, w9, #0xc0
+        strb    w9, [x22], #1
+        and     w9, w0, #0x3f
+        orr     w9, w9, #0x80
+        strb    w9, [x22], #1
+        b       1b
+3:      lsr     w9, w0, #12
+        orr     w9, w9, #0xe0
+        strb    w9, [x22], #1
+        lsr     w9, w0, #6
+        and     w9, w9, #0x3f
+        orr     w9, w9, #0x80
+        strb    w9, [x22], #1
+        and     w9, w0, #0x3f
+        orr     w9, w9, #0x80
+        strb    w9, [x22], #1
+        b       1b
+7:      strb    w9, [x22], #1
+        b       1b
+9:      mov     x0, x21
+        sub     x1, x22, x21
+        restore x21, x22
+        restore x19, x20
+        ret_fn
+
 // json_find(x0 body, x1 len, x2 key, x3 klen) -> x0 value (0 if absent), x1 length.
-// Flat objects only: finds "key" then the string or bare value after the colon.
-// String values are unescaped into the arena (\" \\ \/ \n \t; \u is passed through).
+// The top-level object only, as $request->input() sees it: nested keys don't count, the last
+// duplicate wins (as json_decode does), and null, objects and arrays are not string input.
 fn json_find
         save    x19, x20
         save    x21, x22
         save    x23, x24
+        save    x25, x26
         mov     x19, x0
         add     x20, x0, x1
         mov     x21, x2
         mov     x22, x3
-1:      mov     x0, x19                 // next quote
-        sub     x1, x20, x19
-        mov     w2, #'"'
-        bl      memchr
-        tbnz    x0, #63, 9f
-        add     x19, x19, x0
-        add     x19, x19, #1            // key start
+        mov     x25, #0                 // the match: 0 none, 1 string, 2 bare literal
         mov     x0, x19
-        sub     x1, x20, x19
-        mov     w2, #'"'
-        bl      memchr
-        tbnz    x0, #63, 9f
-        mov     x23, x0                 // key length
-        add     x24, x19, x0
-        add     x24, x24, #1            // after the closing quote
+        mov     x1, x20
+        bl      js_ws
+        mov     x19, x0
+        cmp     x19, x20
+        b.hs    .Ljnone
+        ldrb    w9, [x19]
+        cmp     w9, #'{'
+        b.ne    .Ljnone
+        add     x19, x19, #1
+.Ljmember:
         mov     x0, x19
-        mov     x1, x23
+        mov     x1, x20
+        bl      js_ws
+        mov     x19, x0
+        cmp     x19, x20
+        b.hs    .Ljnone
+        ldrb    w9, [x19]
+        cmp     w9, #'}'
+        b.eq    .Ljend
+        cmp     w9, #'"'
+        b.ne    .Ljnone
+        add     x26, x19, #1            // the key
+        mov     x0, x26
+        mov     x1, x20
+        bl      js_string_end
+        cbz     x0, .Ljnone
+        mov     x19, x0
+        mov     x0, x26
+        sub     x1, x19, x26
         mov     x2, x21
         mov     x3, x22
         bl      memeq
-        mov     x19, x24
-        cbz     x0, 1b
-14:     cmp     x19, x20                // a key is followed by a colon
-        b.hs    9f
+        mov     x26, x0                 // 1 if it is ours
+        add     x0, x19, #1
+        mov     x1, x20
+        bl      js_ws
+        mov     x19, x0
+        cmp     x19, x20
+        b.hs    .Ljnone
         ldrb    w9, [x19]
-        cmp     w9, #' '
-        b.ne    15f
-        add     x19, x19, #1
-        b       14b
-15:     cmp     w9, #':'
-        b.ne    1b
-        add     x19, x19, #1
-2:      cmp     x19, x20                // skip to the value
-        b.hs    9f
+        cmp     w9, #':'
+        b.ne    .Ljnone
+        add     x0, x19, #1
+        mov     x1, x20
+        bl      js_ws
+        mov     x19, x0
+        mov     x1, x20
+        bl      js_skip_value
+        cbz     x0, .Ljnone
+        cmp     x0, x19
+        b.ls    .Ljnone                 // no value at all
+        cbz     x26, 1f
+        mov     x23, x19
+        mov     x24, x0
+        mov     x25, #2
         ldrb    w9, [x19]
-        cmp     w9, #' '
-        b.ne    4f
-        add     x19, x19, #1
-        b       2b
-4:      cmp     w9, #'"'
-        b.eq    5f
-        mov     x23, x19                // bare value: up to , } or space
-6:      cmp     x19, x20
-        b.hs    7f
+        cmp     w9, #'"'
+        b.ne    1f
+        mov     x25, #1
+1:      mov     x1, x20
+        bl      js_ws
+        mov     x19, x0
+        cmp     x19, x20
+        b.hs    .Ljnone
         ldrb    w9, [x19]
         cmp     w9, #','
-        b.eq    7f
-        cmp     w9, #'}'
-        b.eq    7f
-        cmp     w9, #' '
-        b.eq    7f
+        b.ne    2f
         add     x19, x19, #1
-        b       6b
-7:      mov     x0, x23
-        sub     x1, x19, x23
-        b       10f
-5:      add     x19, x19, #1            // string value: unescape into the arena
-        sub     x0, x20, x19
-        bl      arena_alloc
-        mov     x23, x0
-        mov     x24, x0
-8:      cmp     x19, x20
-        b.hs    9f
-        ldrb    w9, [x19], #1
-        cmp     w9, #'"'
-        b.eq    11f
-        cmp     w9, #'\\'
-        b.ne    12f
-        ldrb    w9, [x19], #1
-        cmp     w9, #'n'
-        b.ne    13f
-        mov     w9, #'\n'
-13:     cmp     w9, #'t'
-        b.ne    12f
-        mov     w9, #'\t'
-12:     strb    w9, [x24], #1
-        b       8b
-11:     mov     x0, x23
+        b       .Ljmember
+2:      cmp     w9, #'}'
+        b.ne    .Ljnone
+.Ljend:
+        cmp     x25, #1
+        b.eq    .Ljstring
+        cmp     x25, #2
+        b.ne    .Ljnone
+        ldrb    w9, [x23]
+        cmp     w9, #'{'
+        b.eq    .Ljnone
+        cmp     w9, #'['
+        b.eq    .Ljnone
+        mov     x0, x23
         sub     x1, x24, x23
-        b       10f
-9:      mov     x0, #0
+        lit     x2, x3, "null"
+        bl      memeq
+        cbnz    x0, .Ljnone
+        mov     x0, x23
+        sub     x1, x24, x23
+        b       .Ljout
+.Ljstring:
+        add     x0, x23, #1
+        sub     x1, x24, #1
+        bl      js_unescape
+        b       .Ljout
+.Ljnone:
+        mov     x0, #0
         mov     x1, #0
-10:     restore x23, x24
+.Ljout:
+        restore x25, x26
+        restore x23, x24
         restore x21, x22
         restore x19, x20
         ret_fn

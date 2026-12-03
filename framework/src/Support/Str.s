@@ -295,6 +295,23 @@ leaf arena_alloc
         ret
 1:      abort   507                     // Insufficient Storage
 
+// arena_try_alloc(x0 n) -> x0 = 16-byte aligned memory, or 0 when the arena is full
+leaf arena_try_alloc
+        la      x9, arena_used
+        ldr     x10, [x9]
+        add     x11, x10, x0
+        add     x11, x11, #15
+        and     x11, x11, #~15
+        mov     x12, #ARENA_CAP
+        cmp     x11, x12
+        b.hi    1f
+        str     x11, [x9]
+        la      x0, arena
+        add     x0, x0, x10
+        ret
+1:      mov     x0, #0
+        ret
+
 leaf arena_reset
         la      x9, arena_used
         str     xzr, [x9]

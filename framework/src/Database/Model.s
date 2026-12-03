@@ -36,26 +36,32 @@ fn model_find
         mov     x19, x0
         mov     x20, x1
         cbz     x20, 8f
+        lsr     x9, x20, #32            // ids are below 2^32, so (id - 1) * size cannot wrap
+        cbnz    x9, 8f
+        ldr     x0, [x19, #MD_size]     // allocate before opening: an abort must not leak the fd
+        bl      arena_alloc
+        mov     x22, x0
+        mov     x0, x19
         mov     x1, #O_RDONLY
         bl      model_open
         mov     x21, x0
-        ldr     x0, [x19, #MD_size]
-        bl      arena_alloc
-        mov     x22, x0
-        mov     x0, x21
         mov     x1, x22
         ldr     x2, [x19, #MD_size]
         sub     x3, x20, #1
         mul     x3, x3, x2
         syscall SYS_pread64
-        mov     x20, x0
-        mov     x0, x21
+        mov     x9, x21
+        mov     x21, x0                 // bytes read
+        mov     x0, x9
         syscall SYS_close
         ldr     x9, [x19, #MD_size]
-        cmp     x20, x9
+        cmp     x21, x9
         b.ne    8f
         ldr     x9, [x22, #REC_flags]
         cmp     x9, #1
+        b.ne    8f
+        ldr     x9, [x22, #REC_id]      // the slot must hold the record it claims to be
+        cmp     x9, x20
         b.ne    8f
         mov     x0, x22
         b       9f
@@ -85,8 +91,13 @@ fn model_all
         la      x9, statbuf
         ldr     x21, [x9, #48]          // st_size
         add     x0, x21, #16
-        bl      arena_alloc
+        bl      arena_try_alloc
         mov     x22, x0
+        cbnz    x22, 7f
+        mov     x0, x20                 // too big for the arena: close, then 507
+        syscall SYS_close
+        abort   507
+7:
         mov     x23, #0                 // bytes read
 1:      cmp     x23, x21
         b.hs    2f
@@ -419,22 +430,53 @@ fn validation_fail
         add     x3, x3, x24
         bl      fail_validation
 
-// validate_required(x0 field, x1 flen) -> x0, x1 = the input. 'name' => 'required'
+// validate_required(x0 field, x1 flen) -> x0, x1 = the input, trimmed. 'name' => 'required|string'
+// TrimStrings and ConvertEmptyStringsToNull are folded in: whitespace alone is missing.
 fn validate_required
         save    x19, x20
+        save    x21, x22
         mov     x19, x0
         mov     x20, x1
         bl      request_input
-        cbz     x1, 1f
+        cbz     x0, 8f
+        add     x1, x0, x1              // trim
+1:      cmp     x0, x1
+        b.hs    8f
+        ldrb    w9, [x0]
+        cmp     w9, #' '
+        b.hi    2f
+        add     x0, x0, #1
+        b       1b
+2:      ldrb    w9, [x1, #-1]
+        cmp     w9, #' '
+        b.hi    3f
+        sub     x1, x1, #1
+        b       2b
+3:      sub     x1, x1, x0
+        mov     x21, x0
+        mov     x22, x1
+        mov     w2, #0                  // a NUL byte would end the stored string early
+        bl      memchr
+        tbz     x0, #63, 7f
+        mov     x0, x21
+        mov     x1, x22
+        restore x21, x22
         restore x19, x20
         ret_fn
-1:      mov     x0, x19
+7:      mov     x0, x19
+        mov     x1, x20
+        lit     x2, x3, "The "
+        lit     x4, x5, " field must be a string."
+        bl      validation_fail
+8:      mov     x0, x19
         mov     x1, x20
         lit     x2, x3, "The "
         lit     x4, x5, " field is required."
         bl      validation_fail
 
-// validate_email(x0 value, x1 len, x2 field, x3 flen): 'email' => 'email'
+// validate_email(x0 value, x1 len, x2 field, x3 flen): 'email' => 'email'. One @, something on
+// both sides of it, no whitespace or control characters, and a domain that doesn't start or
+// end with a dot.
 fn validate_email
         save    x19, x20
         save    x21, x22
@@ -442,17 +484,38 @@ fn validate_email
         mov     x20, x1
         mov     x21, x2
         mov     x22, x3
-        mov     w2, #'@'
-        bl      memchr
-        cmp     x0, #1                  // something before the @
-        b.lt    1f
-        add     x9, x0, #2              // and something after it
+        mov     x9, #0                  // index
+        mov     x10, #-1                // where the @ is
+1:      cmp     x9, x20
+        b.hs    3f
+        ldrb    w11, [x19, x9]
+        cmp     w11, #' '
+        b.ls    8f
+        cmp     w11, #0x7f
+        b.eq    8f
+        cmp     w11, #'@'
+        b.ne    2f
+        cmn     x10, #1
+        b.ne    8f                      // a second @
+        mov     x10, x9
+2:      add     x9, x9, #1
+        b       1b
+3:      cmp     x10, #1                 // something before the @
+        b.lt    8f
+        add     x9, x10, #1             // something after it
         cmp     x9, x20
-        b.hi    1f
+        b.hs    8f
+        ldrb    w11, [x19, x9]
+        cmp     w11, #'.'
+        b.eq    8f
+        sub     x9, x20, #1
+        ldrb    w11, [x19, x9]
+        cmp     w11, #'.'
+        b.eq    8f
         restore x21, x22
         restore x19, x20
         ret_fn
-1:      mov     x0, x21
+8:      mov     x0, x21
         mov     x1, x22
         lit     x2, x3, "The "
         lit     x4, x5, " field must be a valid email address."

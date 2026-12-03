@@ -59,6 +59,12 @@ fn response_header
         mov     x20, x1
         mov     x21, x2
         mov     x22, x3
+        bl      header_safe             // a CR or LF would start a header of its own: drop it
+        cbz     x0, 1f
+        mov     x0, x21
+        mov     x1, x22
+        bl      header_safe
+        cbz     x0, 1f
         la      x9, response
         ldr     x10, [x9, #RES_hdr_len]
         add     x11, x10, x20
@@ -90,12 +96,33 @@ fn response_header
         restore x19, x20
         ret_fn
 
-// response_redirect(x0 url, x1 len): redirect($url), 302
+// header_safe(x0 p, x1 n) -> x0 = 1 if there is no control character but HTAB in it
+leaf header_safe
+1:      cbz     x1, 9f
+        ldrb    w9, [x0], #1
+        sub     x1, x1, #1
+        cmp     w9, #'\t'
+        b.eq    1b
+        cmp     w9, #0x20
+        b.lo    8f
+        cmp     w9, #0x7f
+        b.ne    1b
+8:      mov     x0, #0
+        ret
+9:      mov     x0, #1
+        ret
+
+// response_redirect(x0 url, x1 len): redirect($url), 302. An unusable URL redirects home.
 fn response_redirect
         save    x19, x20
         mov     x19, x0
         mov     x20, x1
-        mov     x0, #302
+        cmp     x20, #2048
+        b.hi    1f
+        bl      header_safe
+        cbnz    x0, 2f
+1:      lit     x19, x20, "/"
+2:      mov     x0, #302
         bl      response_status
         lit     x0, x1, "Location"
         mov     x2, x19
