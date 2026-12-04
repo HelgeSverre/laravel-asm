@@ -165,3 +165,44 @@ test_txn_db_query_hands_bindings_out_in_order() {
     assert_contains "$out" "| ; | it's; fine |"
     assert_contains "$out" '| 2 |'
 }
+
+test_txn_savepoints_nest_as_sqlite3_nests_them() {
+    tx_fresh
+    # a SAVEPOINT outside a transaction starts one; releasing it commits
+    tx_same_as_sqlite3 "SAVEPOINT a; INSERT INTO items (name) VALUES ('s1'); SAVEPOINT b; INSERT INTO items (name) VALUES ('s2'); ROLLBACK TO b; INSERT INTO items (name) VALUES ('s3'); RELEASE a;"
+    tx_same_as_sqlite3 "BEGIN; INSERT INTO items (name) VALUES ('q1'); SAVEPOINT x; DELETE FROM items WHERE qty IN (1, 2); SAVEPOINT y; UPDATE items SET pad = 'p'; ROLLBACK TRANSACTION TO SAVEPOINT x; INSERT INTO items (name) VALUES ('q2'); RELEASE SAVEPOINT x; COMMIT;"
+    # ROLLBACK TO keeps the savepoint open, and may run again
+    tx_same_as_sqlite3 "SAVEPOINT a; INSERT INTO items (name) VALUES ('k1'); ROLLBACK TO a; INSERT INTO items (name) VALUES ('k2'); ROLLBACK TO a; INSERT INTO items (name) VALUES ('k3'); RELEASE a;"
+    # the newest savepoint of a name is the one meant; names ignore case
+    tx_same_as_sqlite3 "SAVEPOINT a; INSERT INTO items (name) VALUES ('d1'); SAVEPOINT A; INSERT INTO items (name) VALUES ('d2'); ROLLBACK TO a; RELEASE a; INSERT INTO items (name) VALUES ('d3'); RELEASE a;"
+    # releasing an outer savepoint releases the ones inside it; ROLLBACK and COMMIT end them all
+    tx_same_as_sqlite3 "SAVEPOINT a; SAVEPOINT b; INSERT INTO items (name) VALUES ('e1'); RELEASE a; INSERT INTO items (name) VALUES ('e2');"
+    tx_same_as_sqlite3 "SAVEPOINT a; INSERT INTO items (name) VALUES ('f1'); SAVEPOINT b; ROLLBACK; INSERT INTO items (name) VALUES ('f2');"
+    tx_same_as_sqlite3 "BEGIN; SAVEPOINT a; INSERT INTO items (name) VALUES ('g1'); SAVEPOINT b; COMMIT; INSERT INTO items (name) VALUES ('g2');"
+    # inside BEGIN, releasing the outermost savepoint does not commit
+    tx_same_as_sqlite3 "BEGIN; SAVEPOINT a; INSERT INTO items (name) VALUES ('h1'); RELEASE a; ROLLBACK;"
+    # schema changes, page splits and failing statements inside savepoints
+    tx_same_as_sqlite3 "SAVEPOINT a; CREATE TABLE sp (x INTEGER PRIMARY KEY, y TEXT); SAVEPOINT b; INSERT INTO sp (y) VALUES ('1'); CREATE INDEX sp_y ON sp (y); ROLLBACK TO b; INSERT INTO sp (y) VALUES ('2'); RELEASE a;"
+    local i rows=()
+    for i in $(seq 300); do rows+=("('w$i', $((i % 9)), '$(printf 'v%.0s' $(seq $((i % 6 * 50))))')"); done
+    tx_same_as_sqlite3 "BEGIN; SAVEPOINT one; INSERT INTO items (name, qty, pad) VALUES $(IFS=,; echo "${rows[*]:0:150}"); SAVEPOINT two; INSERT INTO items (name, qty, pad) VALUES $(IFS=,; echo "${rows[*]:150}"); DELETE FROM items WHERE qty IN (2, 5); INSERT INTO items (name) VALUES ('w9'); ROLLBACK TO two; DELETE FROM items WHERE qty = 7; UPDATE items SET name = 'w1' WHERE qty = 8; RELEASE one; COMMIT;"
+    tx_same_as_sqlite3 "SAVEPOINT a; DROP TABLE sp; DELETE FROM items WHERE qty IN (0, 1, 3); SAVEPOINT b; INSERT INTO items (name, qty, pad) VALUES $(IFS=,; echo "${rows[*]:0:100}"); ROLLBACK TO a; INSERT INTO sp (y) VALUES ('3'); RELEASE a;"
+    assert_equals "$(sqlite3 "$TX_REF" 'SELECT count(*) FROM items;')" "$(tx_rows 'select count(*) from items')"
+}
+
+test_txn_savepoint_errors_are_the_errors_sqlite3_gives() {
+    tx_fresh
+    local sql msg
+    while IFS='|' read -r sql msg; do
+        assert_contains "$(tx_artisan db:query "$sql" 2>&1)" "SQLSTATE[HY000]: General error: 1 $msg"
+        assert_contains "$(sqlite3 "$TX_REF" <<< "$sql" 2>&1)" "$msg"
+    done <<'SQL'
+release nope|no such savepoint: nope
+rollback to nope|no such savepoint: nope
+savepoint a; rollback to b|no such savepoint: b
+begin; savepoint a; release a; release a|no such savepoint: a
+savepoint|incomplete input
+release savepoint|incomplete input
+SQL
+    tx_ok
+}
