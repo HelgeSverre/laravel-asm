@@ -1,0 +1,10 @@
+GET http://laravel-go:8000/api/users/1
+HTTP/1.1 200 OK
+Content-Length: 190
+Content-Type: application/json
+Vary: Origin
+X-Content-Type-Options: nosniff
+X-Frame-Options: SAMEORIGIN
+X-Request-Id: a7824dafa19d5234874b16b98de75154
+Date: Fri, 04 Dec 2026 12:13:58 GMT
+
