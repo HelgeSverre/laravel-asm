@@ -1,0 +1,7 @@
+laravel_cli=Laravel CLI 0.4.2
+laravel_rust=0.2.0
+rustc=rustc 1.100.1 (20ddd0171 2026-11-25)
+cargo=cargo 1.100.1 (3acc79c0c 2026-11-05)
+node=v26.14.0
+features=laravel-rust = { version = "0.2", features = ["database-sqlite", "redis", "sqs"] }
+binary_bytes=42803544

@@ -1,0 +1,7 @@
+GET http://laravel-go:8000/up
+HTTP/1.1 200 OK
+Content-Length: 212
+Content-Type: text/html; charset=utf-8
+X-Request-Id: b5093b28e5ab3b739e29d2c26f4997e3
+Date: Fri, 04 Dec 2026 01:18:10 GMT
+

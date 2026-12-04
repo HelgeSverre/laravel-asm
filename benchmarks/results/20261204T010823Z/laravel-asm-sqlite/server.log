@@ -1,0 +1,18 @@
+
+  Dropping all tables ......................................... [90m0.02ms[0m [32;1mDONE[0m
+
+   [43;30m WARN [0m The SQLite database configured for this application does not exist: storage/database/database.sqlite.
+
+   [44;37m INFO [0m Running migrations.
+
+  2026_12_03_000000_create_users_table ........................ [90m15.35ms[0m [32;1mDONE[0m
+
+   [44;37m INFO [0m Seeding database.
+
+  Database\Seeders\DatabaseSeeder ............................. [90m280.99ms[0m [32;1mDONE[0m
+
+
+   INFO  Server running on [http://localhost:8000] with 1 workers.
+
+  Press Ctrl+C to stop the server
+
