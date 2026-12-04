@@ -1852,7 +1852,8 @@ fn px_names
         restore x19, x20
         ret_fn
 
-// INSERT INTO table [(column, ...)] VALUES (expr, ...), ...
+// INSERT [OR action] INTO table [AS alias] [(column, ...)] VALUES (expr, ...), ... and the
+// other sources and clauses Upsert.s reads
 fn px_insert
         save    x19, x20
         save    x21, x22
@@ -1861,15 +1862,17 @@ fn px_insert
         mov     x19, x0
         mov     x9, #SK_INSERT
         str     x9, [x19, #ST_kind]
-        expect  "INTO"
         mov     x0, x19
-        bl      px_table
+        bl      px_insert_head          // [OR action] INTO table [AS alias] (Upsert.s)
         isop    OP_LP
         cbz     x0, 1f
         add     x0, x19, #ST_cols
         add     x1, x19, #ST_ncol
         bl      px_names
-1:      expect  "VALUES"
+1:      mov     x0, x19
+        bl      px_insert_source        // SELECT ..., DEFAULT VALUES (Upsert.s)
+        cbnz    x0, 8f
+        expect  "VALUES"
         mov     x20, #0                 // rows
         mov     x21, #0
         mov     x22, #0
@@ -1912,6 +1915,8 @@ fn px_insert
         cbnz    x0, 2b
         stp     x21, x20, [x19, #ST_nrows]
         str     x26, [x19, #ST_nvals]
+8:      mov     x0, x19
+        bl      px_insert_tail          // ON CONFLICT ... (Upsert.s)
         restore x25, x26
         restore x23, x24
         restore x21, x22

@@ -235,6 +235,18 @@
         .set AL_RENAMECOL, 2
         .set AL_ADD, 3
         .set AL_DROP, 4
+        .set ST_ins, 664                // INSERT: 1 when Upsert.s runs it (any of the next four)
+        .set ST_onerr, 672              // INSERT OR ...: OE_*
+        .set ST_sel, 680                // INSERT ... SELECT: the SELECT
+        .set ST_ups, 688                // ON CONFLICT: the first clause (UC_*, Upsert.s)
+        .set ST_dflt, 696               // 1: DEFAULT VALUES
+        .set OE_ABORT, 0                // what a failed constraint does (lang_conflict.html)
+        .set OE_ROLLBACK, 1
+        .set OE_FAIL, 2
+        .set OE_IGNORE, 3
+        .set OE_REPLACE, 4
+        .set OE_UPDATE, 5               // DO UPDATE
+        .set UP_XBASE, SQ_MAXCOL + 1    // excluded.column reads ex_row at UP_XBASE + its slot
 
 // A sqlite_schema row, as Schema.s collects them into sc_ent (sc_nent of them)
         .set SE_type, 0                 // 1 table, 2 index, 3 trigger, 4 view

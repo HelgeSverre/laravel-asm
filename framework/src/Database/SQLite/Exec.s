@@ -69,7 +69,7 @@ rs_qual:        .skip 16                // the name that may qualify its columns
         .balign 16
 pl_eq:          .skip 8 * (SQ_MAXCOL + 1)
 st_tab:         .skip STE_SIZE * ST_SLOTS
-ex_row:         .skip SV_SIZE * (SQ_MAXCOL + 1)
+ex_row:         .skip SV_SIZE * 2 * (SQ_MAXCOL + 1)    // then excluded.* (Upsert.s), at UP_XBASE
 ex_out:         .skip SV_SIZE * SQ_MAXCOL
 ex_kv:          .skip SV_SIZE * (SQ_MAXIDXCOL + 1)
 ex_key:         .skip EX_KEYMAX
@@ -472,7 +472,11 @@ fn ex_resolve
         b       9f
 1:      cmp     x9, #SK_INSERT
         b.ne    2f
+        ldr     x9, [x19, #ST_ins]      // OR, SELECT, DEFAULT VALUES, ON CONFLICT (Upsert.s)
+        cbnz    x9, 11f
         bl      rs_insert
+        b       9f
+11:     bl      up_resolve
         b       9f
 2:      cmp     x9, #SK_UPDATE
         b.ne    3f
@@ -787,6 +791,9 @@ fn rs_expr
         str     x10, [x19, #EX_a]
         b       9b
 .Lrs_nocol:
+        mov     x0, x19                 // excluded.column, in DO UPDATE (Upsert.s)
+        bl      up_excluded
+        cbnz    x0, 9b
         bl      px_err_start
         lit     x1, x2, "no such column: "
         bl      sq_append

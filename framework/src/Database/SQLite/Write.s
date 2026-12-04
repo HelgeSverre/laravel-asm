@@ -5,8 +5,9 @@
 //
 // Every index of the table changes with its rows, in SQLite's index record format: the indexed
 // columns, then the rowid. A row is checked in full before anything is written: NOT NULL, the
-// rowid's uniqueness, then each UNIQUE index (a key with a NULL in it is never a duplicate). A
-// failed check aborts the statement, and the transaction's pages are dropped unwritten.
+// rowid's uniqueness, then each UNIQUE index, newest first (a key with a NULL in it is never a
+// duplicate). A failed check aborts the statement, and the transaction's pages are dropped
+// unwritten.
 //
 // AUTOINCREMENT keeps the largest rowid a table ever had in sqlite_sequence, as SQLite does, so
 // a rowid is never handed out twice. The DDL writes sqlite_schema rows as SQLite would, its
@@ -342,35 +343,60 @@ fn wr_check
         mov     x3, sp
         mov     x4, #1
         bl      wr_constraint
-5:      ldr     x24, [x19, #TB_index]
-6:      cbz     x24, 9f
+5:      mov     x0, x19                 // each UNIQUE index, newest first, as SQLite checks them
+        bl      wr_ix_count
+        mov     x25, x0
+6:      cbz     x25, 9f
+        sub     x25, x25, #1
+        mov     x0, x19
+        mov     x1, x25
+        bl      wr_ix_at
+        mov     x24, x0
         ldr     x9, [x24, #IX_unique]
-        cbz     x9, 7f
+        cbz     x9, 6b
         mov     x0, x24
         mov     x1, x20
         mov     x2, x21
         la      x3, wr_knew
         bl      ex_ixkey
-        cbnz    x2, 7f
+        cbnz    x2, 6b
         mov     x2, x1
         mov     x1, x0
         ldr     x0, [x24, #IX_root]
         ldr     x3, [x24, #IX_ncols]
         mov     x4, x22
         bl      ix_conflict
-        cbz     x0, 7f
+        cbz     x0, 6b
         lit     x0, x1, "UNIQUE"
         mov     x2, x19
         add     x3, x24, #IX_cols
         ldr     x4, [x24, #IX_ncols]
         bl      wr_constraint
-7:      ldr     x24, [x24, #IX_next]
-        b       6b
 9:      restore x25, x26
         restore x23, x24
         restore x21, x22
         restore x19, x20
         ret_fn
+
+// wr_ix_count(x0 table) -> x0 = its indexes
+leaf wr_ix_count
+        ldr     x9, [x0, #TB_index]
+        mov     x0, #0
+1:      cbz     x9, 9f
+        add     x0, x0, #1
+        ldr     x9, [x9, #IX_next]
+        b       1b
+9:      ret
+
+// wr_ix_at(x0 table, x1 n) -> x0 = its index n, oldest first (the schema's order). SQLite keeps
+// them newest first, and checks UNIQUE constraints in that order.
+leaf wr_ix_at
+        ldr     x0, [x0, #TB_index]
+1:      cbz     x1, 9f
+        ldr     x0, [x0, #IX_next]
+        sub     x1, x1, #1
+        b       1b
+9:      ret
 
 // wr_index_add(x0 table, x1 values, x2 rowid): the row's key into every index
 fn wr_index_add
@@ -620,7 +646,11 @@ fn wr_defaults
 // ex_insert(x0 stmt) -> x0 = rows inserted. Without a rowid, a row gets one more than the
 // largest there is (and, with AUTOINCREMENT, than the largest there ever was).
 fn ex_insert
-        save    x19, x20
+        ldr     x9, [x0, #ST_ins]       // OR, SELECT, DEFAULT VALUES, ON CONFLICT (Upsert.s)
+        cbz     x9, 0f
+        bl      up_insert
+        ret_fn
+0:      save    x19, x20
         save    x21, x22
         save    x23, x24
         save    x25, x26

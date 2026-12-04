@@ -69,6 +69,8 @@ fk_deferred:    .skip 8                 // the transaction's, of deferred constr
 fk_state:       .skip 8                 // 0 not read yet, 1 enforced, 2 not
 fk_hold:        .skip 8                 // the HF frame fk_after acts on, or 0
 ck_anon:        .skip 8                 // 1: ck_row fails without the name (ALTER TABLE ADD COLUMN)
+        .global ck_soft
+ck_soft:        .skip 8                 // 1: ck_row returns instead of failing, and sets it to 2
 fk_depth:       .skip 8
 fk_vec:         .skip 24                // the rowids fk_children collects: array, count, capacity
 fk_scan:        .skip 32                // fk_scan_cb's foreign key, table, 1 to skip a rowid, it
@@ -613,7 +615,13 @@ fn ck_row
         restore x19, x20
         ret_fn
 .Lck_fail:
-        la      x0, px_msg
+        la      x9, ck_soft             // INSERT OR IGNORE asks first (Upsert.s)
+        ldr     x10, [x9]
+        cbz     x10, 0f
+        mov     x10, #2
+        str     x10, [x9]
+        b       8b
+0:      la      x0, px_msg
         lit     x1, x2, "SQLSTATE[23000]: Integrity constraint violation: 19 CHECK constraint failed"
         bl      sq_append
         la      x9, ck_anon
@@ -708,6 +716,10 @@ fn fk_reset
         la      x9, fk_depth
         str     xzr, [x9]
         la      x9, ck_anon
+        str     xzr, [x9]
+        la      x9, ck_soft
+        str     xzr, [x9]
+        la      x9, up_xtb              // excluded.* (Upsert.s)
         str     xzr, [x9]
         ret_fn
 

@@ -103,7 +103,7 @@ tx_words:                               // the statements tx_control runs, lengt
 //   COMMIT [TRANSACTION [name]]   END [TRANSACTION [name]]
 //   ROLLBACK [TRANSACTION [name]] [TO [SAVEPOINT] name]
 //   SAVEPOINT name   RELEASE [SAVEPOINT] name
-//   PRAGMA ...   ALTER TABLE ... (Pragma.s, Alter.s)
+//   REPLACE INTO ...   PRAGMA ...   ALTER TABLE ... (Upsert.s, Pragma.s, Alter.s)
 fn px_statement_more
         save    x19, x20
         mov     x19, x0
@@ -164,6 +164,9 @@ fn px_statement_more
         str     x1, [x19, #ST_splen]
         b       8f
 5:      mov     x0, x19
+        bl      px_replace              // REPLACE INTO (Upsert.s)
+        cbnz    x0, 9f
+        mov     x0, x19
         bl      px_pragma               // PRAGMA (Pragma.s)
         cbnz    x0, 9f
         mov     x0, x19
@@ -732,6 +735,10 @@ fn tx_stmt_done
 // catch the request is over, and so is the transaction.
 fn tx_abort
         save    x19, x20
+        la      x9, up_txkill           // INSERT OR ROLLBACK: the whole transaction (Upsert.s)
+        ldr     x10, [x9]
+        str     xzr, [x9]
+        cbnz    x10, 5f
         cbz     x0, 5f
         la      x9, tx_stmt
         ldr     x9, [x9]
