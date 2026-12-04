@@ -1,6 +1,6 @@
 # tests/Feature/BtiTest.sh: Branch Target Identification route guards
 #
-# Where the CPU has BTI (Graviton3 and newer), Linux guards the binary's code and GET /bti is a
+# Where the CPU has BTI (Graviton4, for one), Linux guards the binary's code and GET /bti is a
 # 403 raised by the CPU. Where it does not (the Linux VMs on Apple silicon, GitHub's arm64
 # runners), the same binary runs the handler. The tests check whichever applies.
 
