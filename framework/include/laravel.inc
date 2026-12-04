@@ -728,4 +728,43 @@ auth_provider:
         bl      model_find_or_fail
         .endm
 
+// ---------------------------------------------------------------------------------------------
+// The DB facade (framework/src/Database/DB.s), with DB_CONNECTION=sqlite
+//
+//   bind    int                    x0 = the next binding           DB::select($sql, [..., $id])
+//   bind    text                   x0, x1 = the next binding
+//   bind    null
+//   db      select, "select * from users where id = ?"
+//                                  DB::select(): x0 = the rows (db_json writes them), x1 = count
+//   db      selectOne, "..."       x0 = the rows, x1 = 0 or 1 (db_first_json writes it)
+//   db      scalar, "..."          x0, x1, x2 = the value: type, integer or pointer, length
+//   db      insert, "..."          x0 = rows changed; update and delete as well
+//   db      statement, "..."       DB::statement()
+//   db      beginTransaction       commit, rollBack and transactionLevel the same way
+//   db      transaction, callback[, attempts]
+//                                  DB::transaction(): x2 = the callback's x0 (its `use`), x0 =
+//                                  what it returned
+//
+// A call takes every binding made since the previous one.
+// ---------------------------------------------------------------------------------------------
+
+        .macro  bind type
+        bl      db_bind_\type
+        .endm
+
+        .macro  db method, sql, attempts=1
+        .ifc    \method, transaction
+        la      x0, \sql
+        mov     x1, #\attempts
+        bl      DB_transaction
+        .else
+        .ifb    \sql
+        bl      DB_\method
+        .else
+        lit     x0, x1, "\sql"
+        bl      DB_\method
+        .endif
+        .endif
+        .endm
+
         .endif  // LARAVEL_INC

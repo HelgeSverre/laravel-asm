@@ -27,8 +27,8 @@
         .include "framework/include/laravel.inc"
         .include "framework/include/sqlite.inc"
 
-        .set SP_MAX, 256                // savepoints open at once
-        .set SP_NAMES, 16384            // bytes of their names
+        .set SP_MAX, 4096               // savepoints open at once (Laravel never releases its own)
+        .set SP_NAMES, 65536            // bytes of their names
         .set SP_name, 0
         .set SP_nlen, 8
         .set SP_floor, 16               // the sub-journal's first record for it
@@ -536,7 +536,7 @@ fn tx_savepoint
         restore x19, x20
         ret_fn
 .Ltx_many:
-        sq_error "SQLSTATE[HY000]: General error: this driver keeps at most 256 savepoints open, and 16 KiB of their names"
+        sq_error "SQLSTATE[HY000]: General error: this driver keeps at most 4096 savepoints open, and 64 KiB of their names"
 
 // tx_release(x0 stmt): RELEASE [SAVEPOINT] name
 fn tx_release
@@ -723,6 +723,8 @@ fn tx_abort
 // db_request_end(): a request, or a queued job, is over. A transaction it left open is rolled
 // back and its locks dropped, as PHP does when the request's PDO connection goes away.
 fn db_request_end
+        la      x9, db_level            // DB::transactionLevel() starts at 0 again (DB.s)
+        str     xzr, [x9]
         la      x9, tx_open
         ldr     x9, [x9]
         cbz     x9, 1f

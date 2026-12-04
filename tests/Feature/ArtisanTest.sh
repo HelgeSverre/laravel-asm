@@ -10,7 +10,7 @@ test_route_list_shows_every_route_sorted_by_uri() {
     grep -qE 'Showing \[[0-9]+\] routes' <<< "$out" || fail "no route count"
     local order
     order=$(grep -oE '(GET\|HEAD|POST|DELETE) +[^ ]+' <<< "$out" | awk '{print $2}' | paste -sd' ' -)
-    assert_contains "$order" '/ api/users api/users api/users/{user} api/users/{user} dashboard dd login login logout register register up users users users/create'
+    assert_contains "$order" '/ api/directory api/directory/swap-emails api/users api/users api/users/{user} api/users/{user} dashboard dd login login logout register register up users users users/create'
 }
 
 test_route_list_shows_an_unnamed_route_with_its_action_alone() {
