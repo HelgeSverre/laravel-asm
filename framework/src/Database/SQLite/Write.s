@@ -859,6 +859,7 @@ fn ex_update_rows
         mov     x2, x24
         la      x3, wr_vals
         mov     x4, x25
+        mov     x5, x19
         bl      fk_update
 51:     ldr     x26, [x20, #TB_index]   // the indexes whose key changed
 6:      cbz     x26, 8f
@@ -1233,7 +1234,11 @@ fn ex_ddl
         b.ne    3f
         bl      wr_drop_table
         b       9f
-3:      bl      wr_drop_index
+3:      cmp     x9, #SK_ALTER
+        b.ne    4f
+        bl      ex_alter                // ALTER TABLE (Alter.s)
+        b       9f
+4:      bl      wr_drop_index
 9:      mov     x0, #0
         ret_fn
 

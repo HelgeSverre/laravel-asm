@@ -63,11 +63,12 @@
 
         .bss
         .balign 16
-        .global fk_count, fk_deferred, fk_state, fk_hold
+        .global fk_count, fk_deferred, fk_state, fk_hold, ck_anon
 fk_count:       .skip 8                 // the statement's violations
 fk_deferred:    .skip 8                 // the transaction's, of deferred constraints
 fk_state:       .skip 8                 // 0 not read yet, 1 enforced, 2 not
 fk_hold:        .skip 8                 // the HF frame fk_after acts on, or 0
+ck_anon:        .skip 8                 // 1: ck_row fails without the name (ALTER TABLE ADD COLUMN)
 fk_depth:       .skip 8
 fk_vec:         .skip 24                // the rowids fk_children collects: array, count, capacity
 fk_scan:        .skip 32                // fk_scan_cb's foreign key, table, 1 to skip a rowid, it
@@ -613,11 +614,16 @@ fn ck_row
         ret_fn
 .Lck_fail:
         la      x0, px_msg
-        lit     x1, x2, "SQLSTATE[23000]: Integrity constraint violation: 19 CHECK constraint failed: "
+        lit     x1, x2, "SQLSTATE[23000]: Integrity constraint violation: 19 CHECK constraint failed"
+        bl      sq_append
+        la      x9, ck_anon
+        ldr     x9, [x9]
+        cbnz    x9, 1f
+        lit     x1, x2, ": "
         bl      sq_append
         ldp     x1, x2, [x25, #CK_name]
         bl      fk_app
-        la      x1, px_msg
+1:      la      x1, px_msg
         sub     x1, x0, x1
         la      x0, px_msg
         bl      sq_fail
@@ -700,6 +706,8 @@ fn fk_reset
         la      x9, fk_hold
         str     xzr, [x9]
         la      x9, fk_depth
+        str     xzr, [x9]
+        la      x9, ck_anon
         str     xzr, [x9]
         ret_fn
 
@@ -1631,8 +1639,94 @@ fn fk_delete
 .Lfd_restrict:
         bl      fk_fail
 
-// fk_update(x0 table, x1 old values, x2 old rowid, x3 new values, x4 new rowid): a row about to
-// change (after wr_check). The actions that run once it is written are left in fk_hold.
+// fk_required(x0 table, x1 UPDATE statement) -> x0 = 1 if an assignment names a column of one of
+// the table's foreign keys, as the child or as the parent (sqlite3FkRequired). When none does,
+// SQLite leaves the keys alone, even one it could not look up.
+fn fk_required
+        save    x19, x20
+        save    x21, x22
+        save    x23, x24
+        save    x25, x26
+        mov     x19, x0
+        mov     x20, x1
+        mov     x21, #0                 // each assignment
+.Lfr_next:
+        ldr     x9, [x20, #ST_ncol]
+        cmp     x21, x9
+        b.hs    .Lfr_no
+        ldr     x9, [x20, #ST_cols]
+        add     x9, x9, x21, lsl #5
+        ldr     x22, [x9, #AS_slot]     // its column; the rowid is the INTEGER PRIMARY KEY
+        add     x21, x21, #1
+        ldr     x9, [x19, #TB_ncols]
+        cmp     x22, x9
+        b.ne    1f
+        ldr     x22, [x19, #TB_ipk]
+        tbnz    x22, #63, .Lfr_next
+1:      ldr     x23, [x19, #TB_fk]      // as the child: one of its columns
+        ldr     x24, [x19, #TB_nfk]
+2:      cbz     x24, 4f
+        ldr     x10, [x23, #FK_n]
+        mov     x11, #0
+3:      cmp     x11, x10
+        b.hs    31f
+        add     x12, x23, #FK_cols
+        ldr     x12, [x12, x11, lsl #3]
+        add     x11, x11, #1
+        cmp     x12, x22
+        b.eq    .Lfr_yes
+        b       3b
+31:     add     x23, x23, #FK_SIZE
+        sub     x24, x24, #1
+        b       2b
+4:      ldr     x23, [x19, #TB_refs]    // as the parent: a column it names, or the PRIMARY KEY
+5:      cbz     x23, .Lfr_next
+        ldr     x9, [x23, #FK_named]
+        cbz     x9, 7f
+        ldr     x25, [x23, #FK_n]
+        mov     x26, #0
+6:      cmp     x26, x25
+        b.hs    8f
+        add     x9, x23, #FK_pnames
+        add     x9, x9, x26, lsl #4
+        add     x26, x26, #1
+        ldp     x2, x3, [x9]
+        ldr     x9, [x19, #TB_cols]
+        mov     x10, #CO_SIZE
+        madd    x9, x22, x10, x9
+        ldp     x0, x1, [x9, #CO_name]
+        bl      memieq
+        cbnz    x0, .Lfr_yes
+        b       6b
+7:      ldr     x9, [x19, #TB_ipk]
+        cmp     x9, x22
+        b.eq    .Lfr_yes
+        ldr     x10, [x19, #TB_npk]
+        ldr     x11, [x19, #TB_pk]
+        mov     x12, #0
+71:     cmp     x12, x10
+        b.hs    8f
+        ldr     x9, [x11, x12, lsl #3]
+        add     x12, x12, #1
+        cmp     x9, x22
+        b.eq    .Lfr_yes
+        b       71b
+8:      ldr     x23, [x23, #FK_nextref]
+        b       5b
+.Lfr_yes:
+        mov     x0, #1
+        b       9f
+.Lfr_no:
+        mov     x0, #0
+9:      restore x25, x26
+        restore x23, x24
+        restore x21, x22
+        restore x19, x20
+        ret_fn
+
+// fk_update(x0 table, x1 old values, x2 old rowid, x3 new values, x4 new rowid, x5 the UPDATE):
+// a row about to change (after wr_check). The actions that run once it is written are left in
+// fk_hold.
 fn fk_update
         save    x19, x20
         save    x21, x22
@@ -1644,7 +1738,12 @@ fn fk_update
         mov     x21, x2
         mov     x22, x3
         mov     x23, x4
+        mov     x24, x5
         bl      fk_enabled
+        cbz     x0, 9f
+        mov     x0, x19
+        mov     x1, x24
+        bl      fk_required
         cbz     x0, 9f
         ldr     x24, [x19, #TB_fk]      // as a child, where its columns change
         ldr     x25, [x19, #TB_nfk]

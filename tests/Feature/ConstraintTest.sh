@@ -176,10 +176,13 @@ test_constraints_db_foreign_keys_false_leaves_them_off() {
 }
 
 test_constraints_errors_for_keys_that_cannot_work() {
-    ck_fresh "CREATE TABLE p (id INTEGER PRIMARY KEY, n INT, code TEXT UNIQUE); CREATE TABLE k (x REFERENCES p(n)); CREATE TABLE h (x REFERENCES nothere(id)); CREATE TABLE np (a, b); CREATE TABLE nc (x REFERENCES np);"
+    ck_fresh "CREATE TABLE p (id INTEGER PRIMARY KEY, n INT, code TEXT UNIQUE); CREATE TABLE k (x REFERENCES p(n)); CREATE TABLE h (x REFERENCES nothere(id)); CREATE TABLE np (a, b); CREATE TABLE nc (x REFERENCES np); INSERT INTO p VALUES (1, 5, 'a'); INSERT INTO np VALUES (1, 2);"
     ck_fails "INSERT INTO k VALUES (1)" 'HY000]: General error: 1 foreign key mismatch - "k" referencing "p"'
     ck_fails "INSERT INTO h VALUES (1)" "HY000]: General error: 1 no such table: main.nothere"
     ck_fails "INSERT INTO nc VALUES (1)" 'HY000]: General error: 1 foreign key mismatch - "nc" referencing "np"'
+    # an UPDATE that assigns no column of any key leaves the keys alone, broken or not
+    ck_fails "UPDATE p SET n = 2" 'HY000]: General error: 1 foreign key mismatch - "k" referencing "p"'
+    ck_same "UPDATE p SET code = 'c'; UPDATE np SET a = 3; UPDATE np SET b = 4"
     local sql msg
     while IFS='|' read -r sql msg; do
         assert_contains "$(ck_artisan db:query "$sql" 2>&1)" "SQLSTATE[HY000]: General error: 1 $msg"

@@ -221,6 +221,32 @@
         .set ST_parg, 560               // the argument, as written (0: none)
         .set ST_palen, 568
         .set ST_pset, 576               // 1: name = value, 0: name(value) or name alone
+        .set ST_alter, 584              // ALTER TABLE: AL_*; ST_name is the table
+        .set ST_aname, 592              // RENAME: the new name, unquoted
+        .set ST_alen, 600
+        .set ST_aquote, 608             // 1 if the new name was written quoted
+        .set ST_aold, 616               // RENAME COLUMN, DROP COLUMN: the column, unquoted
+        .set ST_aolen, 624
+        .set ST_aoldw, 632              // and as written
+        .set ST_aowlen, 640
+        .set ST_acol, 648               // ADD COLUMN: the definition, as written (ST_def: it read
+        .set ST_aclen, 656              // as the one column of a table)
+        .set AL_RENAME, 1
+        .set AL_RENAMECOL, 2
+        .set AL_ADD, 3
+        .set AL_DROP, 4
+
+// A sqlite_schema row, as Schema.s collects them into sc_ent (sc_nent of them)
+        .set SE_type, 0                 // 1 table, 2 index, 3 trigger, 4 view
+        .set SE_name, 8
+        .set SE_nlen, 16
+        .set SE_tbl, 24
+        .set SE_tlen, 32
+        .set SE_root, 40
+        .set SE_sql, 48
+        .set SE_slen, 56
+        .set SE_rowid, 64
+        .set SE_SIZE, 72
 
 // A foreign key (Constraint.s)
         .set FK_parent, 0               // the parent table's name, as written

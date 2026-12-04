@@ -2534,6 +2534,27 @@ fn px_keycols
         restore x19, x20
         ret_fn
 
+// px_column_alone() -> x0 = a table whose one column is the definition at the current token
+// (ALTER TABLE ADD COLUMN, Alter.s)
+fn px_column_alone
+        la      x9, px_ncols
+        str     xzr, [x9]
+        la      x9, px_nuq
+        str     xzr, [x9]
+        la      x9, px_tflags
+        str     xzr, [x9]
+        la      x9, px_whyv
+        stp     xzr, xzr, [x9]
+        la      x9, px_pk
+        str     xzr, [x9]
+        bl      px_cons_reset
+        mov     x9, #-1
+        la      x10, px_ipk
+        str     x9, [x10]
+        bl      px_coldef
+        bl      px_make_table
+        ret_fn
+
 // CREATE TABLE [IF NOT EXISTS] name (column-def, ..., table-constraint, ...) [WITHOUT ROWID]
 // [STRICT]
 fn px_create_table

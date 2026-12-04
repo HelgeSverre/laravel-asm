@@ -165,6 +165,9 @@ fn px_statement_more
         b       8f
 5:      mov     x0, x19
         bl      px_pragma               // PRAGMA (Pragma.s)
+        cbnz    x0, 9f
+        mov     x0, x19
+        bl      px_alter                // ALTER TABLE (Alter.s)
         b       9f
 8:      mov     x0, #1
 9:      restore x19, x20
