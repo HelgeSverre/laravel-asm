@@ -62,7 +62,7 @@ We agree, so we removed the language. Laravel for AArch64 is a static Linux ELF 
 
 - 🛣️ **Expressive routing** with `{parameters}`, named routes and middleware groups, registered at link time.
 - 🧅 **Middleware** that really is an onion: every layer is a stack frame.
-- 🗄️ **Eloquent** over fixed-width record files or a SQLite database (the file format, implemented in assembly), with migrations, seeders, `findOrFail`, soft deletes and Laravel's JSON serialization.
+- 🗄️ **Eloquent** over fixed-width record files or a SQLite database (the file format and a SQL engine for it, implemented in assembly), with migrations, seeders, `findOrFail`, soft deletes and Laravel's JSON serialization.
 - 🔪 **Blade**, with layouts, sections, loops, conditionals, `@csrf`, `@error` and HTML escaping done sixteen bytes at a time with NEON.
 - 🔐 **Sessions and CSRF protection** backed by `getrandom(2)` and a constant-time compare.
 - 🔑 **Authentication**: registration, login, logout and a guarded dashboard, with bcrypt, session regeneration and login throttling.
@@ -585,14 +585,17 @@ Kathleen Booth wrote the first assembly language in 1947. She is user 2 in the s
 
 ### Migrations
 
-A migration names a model, and running it creates that model's table file:
+A migration names a model, and running it creates that model's table:
 
 ```asm
 // database/migrations/2026_12_03_000000_create_users_table.s
         .include "framework/include/laravel.inc"
 
         migration 2026_12_03_000000_create_users_table, User
+        unique  User, email
 ```
+
+`unique User, email` is `$table->string('email')->unique()`: on SQLite the table is created with the unique index `users_email_unique`.
 
 ```bash
 ./armtisan migrate                  # create the tables that don't exist yet
@@ -633,17 +636,28 @@ DB_CONNECTION=sqlite
 DB_DATABASE=storage/database/database.sqlite
 ```
 
-`DB_DATABASE` is optional and defaults to `storage/database/database.sqlite`. A relative path is resolved against the directory the binary runs in. Both settings come from the environment or from `.env`, and the environment takes precedence. Models, controllers and the Eloquent calls above do not change: the driver converts between SQLite rows and each model's struct.
+`DB_DATABASE` is optional and defaults to `storage/database/database.sqlite`. A relative path is resolved against the directory the binary runs in. Both settings come from the environment or from `.env`, and the environment takes precedence. Models, controllers and the Eloquent calls above do not change. Each call becomes the SQL that Laravel's query builder sends to SQLite, and the driver runs that SQL against the database file:
 
-`./armtisan migrate` creates the database file if it does not exist, then creates each model's table with the SQL that Laravel's schema builder writes for `id()`, `string()` and `timestamps()`:
+| Eloquent                                 | SQL                                                                                                    |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `User::find($id)`                        | `select * from "users" where "users"."id" = ? limit 1`                                                 |
+| `User::where('email', $email)->first()`  | `select * from "users" where "email" = ? limit 1`                                                      |
+| `User::all()`                            | `select * from "users"`                                                                                |
+| `User::count()`                          | `select count(*) as aggregate from "users"`                                                            |
+| `User::create([...])`                    | `insert into "users" ("name", "email", "password", "updated_at", "created_at") values (?, ?, ?, ?, ?)` |
+| `$user->save()`                          | `update "users" set "name" = ?, "email" = ?, "password" = ?, "updated_at" = ? where "id" = ?`          |
+| `$user->delete()`                        | `delete from "users" where "id" = ?`                                                                   |
+
+`./armtisan migrate` creates the database file if it does not exist, then runs the statements that Laravel's schema builder writes for the users migration, with its `id()`, `string()`, `timestamps()` and `string('email')->unique()`:
 
 ```sql
-CREATE TABLE "users" ("id" integer primary key not null, "name" varchar not null, "email" varchar not null, "created_at" datetime, "updated_at" datetime)
+create table "users" ("id" integer primary key autoincrement not null, "name" varchar not null, "email" varchar not null, "password" varchar not null, "created_at" datetime, "updated_at" datetime)
+create unique index "users_email_unique" on "users" ("email")
 ```
 
-`id` is an alias for the rowid, and new rows take the largest rowid plus one. Timestamps are stored as UTC text in `Y-m-d H:i:s` format, the way Laravel stores them. `delete()` removes the row. `migrate:fresh` drops every table and index in the database, moves their pages to the freelist and runs the migrations again.
+`id` is an alias for the rowid. Because the column is `autoincrement`, a new row takes one more than the largest id the table has ever held, which SQLite records in `sqlite_sequence`, so the id of a deleted row is not handed out again. Timestamps are stored as UTC text in `Y-m-d H:i:s` format, the way Laravel stores them. `delete()` removes the row and its index entries. `migrate:fresh` drops every table and index in the database, apart from SQLite's own `sqlite_sequence`, moves their pages to the freelist and runs the migrations again.
 
-The driver implements the SQLite file format directly, without the SQLite library. The database is an ordinary SQLite 3 file that the `sqlite3` CLI and other SQLite clients can read and write while the application is running:
+The driver implements the SQLite file format and its SQL without the SQLite library. The database is an ordinary SQLite 3 file that the `sqlite3` CLI and other SQLite clients can read and write while the application is running, and each side can use the indexes the other writes:
 
 ```bash
 sqlite3 storage/database/database.sqlite 'SELECT id, name, created_at FROM users'
@@ -651,31 +665,115 @@ sqlite3 storage/database/database.sqlite "INSERT INTO users (name, email, passwo
     VALUES ('Sophie Wilson', 'sophie@example.com', '', datetime('now'), datetime('now'))"
 ```
 
-Rows inserted by another client appear in `User::all()` and `User::find()`. Text longer than its field is cut to the field's size, and a `NULL` timestamp is `null` in JSON and blank in Blade. A timestamp stored as an integer is read as Unix seconds.
+Rows inserted by another client appear in `User::all()` and `User::find()`. Columns are matched to the model's fields by name, so a table created by another tool may list its columns in any order and may have columns the model does not declare; an `INSERT` gives those columns their defaults. Text longer than its field is cut to the field's size, and a `NULL` timestamp is `null` in JSON and blank in Blade. A timestamp stored as an integer is read as Unix seconds.
 
-#### What the Driver Supports
+#### Running SQL
 
-| Area            | Support                                                                                                     |
-| --------------- | ----------------------------------------------------------------------------------------------------------- |
-| Pages           | Page sizes from 512 to 65536 bytes are read and written. New databases use 4096-byte pages.                  |
-| Table b-trees   | Leaf and interior pages, splits at any depth with the root page kept in place, and deletes that remove the cell, free empty pages and rebalance interior pages. |
-| Overflow pages  | Read, and freed when their row is deleted. Rows that the driver writes must fit in half a page.             |
-| Freelist        | Freed pages are added to the freelist and reused before the file grows.                                      |
-| Header          | The change counter, version-valid-for number, database size and schema cookie are updated on every write.   |
-| Locking         | SQLite's locking protocol: `fcntl` byte-range locks on the lock-byte page for `SHARED`, `RESERVED`, `PENDING` and `EXCLUSIVE`. A busy database is retried for five seconds. |
+`./armtisan db:query` runs one statement through the same engine and prints the result. Each argument after the statement is bound, as text, to the next `?`:
+
+```bash
+./armtisan db:query 'select id, name, email from users where name like ? order by name limit 3' 'a%'
+```
+
+```
++----+--------------+------------------+
+| id | name         | email            |
++----+--------------+------------------+
+| 4  | Ada Lovelace | ada@example.com  |
+| 5  | Alan Turing  | alan@example.com |
++----+--------------+------------------+
+```
+
+`INSERT`, `UPDATE` and `DELETE` print the number of rows they changed. After a `CREATE` or `DROP`, every running worker sees the new schema at its next statement.
+
+#### Supported SQL
+
+| Statement      | Syntax                                                                                                   |
+| -------------- | -------------------------------------------------------------------------------------------------------- |
+| `SELECT`       | `SELECT [ALL] result, ... [FROM table [[AS] alias]] [WHERE expr] [ORDER BY expr [ASC \| DESC], ...] [LIMIT expr [OFFSET expr]]`, where a result is `*` or `expr [[AS] alias]`, and `LIMIT m, n` is also accepted |
+| `INSERT`       | `INSERT INTO table [(column, ...)] VALUES (expr, ...), ...`                                              |
+| `UPDATE`       | `UPDATE table SET column = expr, ... [WHERE expr]`                                                       |
+| `DELETE`       | `DELETE FROM table [WHERE expr]`                                                                         |
+| `CREATE TABLE` | `CREATE TABLE [IF NOT EXISTS] table (column [type] [constraint ...], ... [, table-constraint, ...])`     |
+| `CREATE INDEX` | `CREATE [UNIQUE] INDEX [IF NOT EXISTS] index ON table (column, ...)`                                     |
+| `DROP`         | `DROP TABLE [IF EXISTS] table` and `DROP INDEX [IF EXISTS] index`                                        |
+
+Column constraints are `PRIMARY KEY [ASC|DESC] [AUTOINCREMENT]`, `NOT NULL`, `UNIQUE`, and `DEFAULT` with a literal, `CURRENT_TIMESTAMP`, `CURRENT_DATE` or `CURRENT_TIME`. Table constraints are `PRIMARY KEY (...)` and `UNIQUE (...)`. A column's declared type gives it an affinity by SQLite's rules. Names may be bare or quoted with `"`, `` ` `` or `[]`, and a table may be written as `main.table`.
+
+Expressions are made of:
+
+- column names, optionally qualified by the table or its alias, and `rowid`, `oid` and `_rowid_`;
+- the parameters `?` and `?NNN`, and integer, real, string, blob (`x'...'`), `NULL`, `TRUE` and `FALSE` literals;
+- unary `-` and `+`;
+- the comparisons `=`, `==`, `!=`, `<>`, `<`, `<=`, `>` and `>=`;
+- `IS [NOT]`, `IS [NOT] NULL`, `ISNULL`, `NOTNULL` and `NOT NULL`;
+- `[NOT] IN (...)`, `[NOT] LIKE ... [ESCAPE ...]` and `[NOT] BETWEEN ... AND ...`;
+- `AND`, `OR`, `NOT` and parentheses.
+
+`count(*)` is the only function. `ORDER BY` accepts expressions, result column aliases and result column numbers.
+
+Values are compared as SQLite compares them:
+
+- A column's type affinity is applied to the other side of a comparison, so `id = '5'` finds row 5.
+- A comparison with `NULL` is unknown rather than false.
+- Text compares byte by byte, which is the `BINARY` collation.
+- `LIKE` ignores case for ASCII letters only.
+
+Errors are SQLite's, for example `no such column: nmae`, `near "group": syntax error` or `1st ORDER BY term out of range - should be between 1 and 3`.
+
+#### Query Planning
+
+A statement is parsed into a tree, and a tree-walking executor runs it. The planner looks at the terms of the `WHERE` clause that are joined by `AND` and compare a column with a constant or a parameter using `=`. From them it picks one access path:
+
+- `id = ?`, or the same test on any other name for the rowid, is a single seek in the table's b-tree.
+- Equalities on the leading columns of an index are a seek in that index, followed by a lookup of each matching row by its rowid. When several indexes qualify, the one with the most leading columns covered is used. `where('email', $email)` uses `users_email_unique` this way.
+- Anything else is a scan of the table in rowid order.
+
+The whole `WHERE` clause is then evaluated against each row that the access path produces. For `ORDER BY`, the rows are sorted in memory with a stable merge sort, unless the order requested is the rowid order a scan already produces. `LIMIT` and `OFFSET` are applied last; when no sort is needed, the scan stops as soon as the limit is reached.
+
+#### Indexes
+
+`INSERT`, `UPDATE` and `DELETE` keep every index on the table up to date, in SQLite's index record format: the indexed columns followed by the rowid. An `UPDATE` that leaves an index's columns unchanged does not touch that index. Unique indexes, `UNIQUE` columns, the rowid and `NOT NULL` are enforced. As in SQLite, `NULL` values never conflict in a unique index:
+
+```
+SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: users.email (Connection: sqlite, SQL: insert into "users" ...)
+```
+
+Registration validates `email` with `unique:users`, so an address that is already taken is a `422` before anything reaches the database. `POST /api/users` and the users form have no such rule, as in a new Laravel application, so a duplicate email reaches the index and is a `500` with the message above. Running `db:seed` a second time fails the same way, because the seeder's emails are fixed.
+
+Rows and index keys too large for their page continue on overflow pages, which are written, read and freed with their row.
+
+#### Statement Cache
+
+Each worker keeps the statements it has parsed, keyed by their SQL text, the way PDO keeps prepared statements. A repeated `find()` is parsed and planned once per worker and only executed after that. The cache holds up to 128 statements. It is emptied when it is full, and whenever the schema cookie in the database header changes, which every `CREATE`, `DROP` and `ALTER TABLE` does, whether it comes from this application or from another client. `CREATE` and `DROP` statements are not cached.
+
+#### The File Format
+
+| Area             | Support                                                                                                     |
+| ---------------- | ----------------------------------------------------------------------------------------------------------- |
+| Pages            | Page sizes from 512 to 65536 bytes are read and written. New databases use 4096-byte pages.                  |
+| Table b-trees    | Leaf and interior pages, splits at any depth with the root page kept in place, and deletes that remove the cell, free empty pages and rebalance interior pages. |
+| Index b-trees    | The same operations on index pages, whose cells hold the key and the rowid.                                  |
+| Overflow pages   | Read, written and freed, for table rows and for index keys.                                                  |
+| Freelist         | Freed pages are added to the freelist and reused before the file grows.                                      |
+| Schema           | `sqlite_schema` rows are added by `CREATE` and removed by `DROP`, with the statement text stored the way SQLite stores it. |
+| Header           | The change counter, version-valid-for number, database size and schema cookie are updated on every write.   |
+| Locking          | SQLite's locking protocol: `fcntl` byte-range locks on the lock-byte page for `SHARED`, `RESERVED`, `PENDING` and `EXCLUSIVE`. A busy database is retried for five seconds. |
 | Rollback journal | The original pages are written to `<database>-journal` and synced before the database file is changed. Deleting the journal commits the transaction. A hot journal left by a crashed writer, whether this application or another client, is rolled back by the next transaction. |
 
-Every Eloquent call is its own transaction. Reads hold a `SHARED` lock while they run. Writes take `RESERVED`, write the journal, then take `EXCLUSIVE` while the database pages are written.
+Every statement is its own transaction. A `SELECT` holds a `SHARED` lock while it runs. Other statements take `RESERVED`, write the journal, then take `EXCLUSIVE` while the database pages are written.
 
-Each worker keeps the database file open between transactions, and keeps the pages it has read. At the start of every transaction it reads the 100-byte database header and compares the file change counter, page count and freelist fields with the values its cached pages were read under, the same check SQLite's pager makes. Every writer, including the `sqlite3` CLI, increments the change counter, so a change made by another connection is seen by the next request and the stale pages are read again. When nothing has changed, a `find()` reads only the header: the schema page and the table's pages come from the cache. The page count is taken from the header rather than from the file's size. If the file at `DB_DATABASE` is deleted or replaced, for example renamed over, the worker notices at the start of the next transaction, when it compares the path's device and inode numbers with the open file's, and opens the path again.
+Each worker keeps the database file open between transactions, and keeps the pages it has read. At the start of every transaction it reads the 100-byte database header and compares the file change counter, page count and freelist fields with the values its cached pages were read under, the same check SQLite's pager makes. Every writer, including the `sqlite3` CLI, increments the change counter, so a change made by another connection is seen by the next request and the stale pages are read again. When nothing has changed, a `find()` reads only the header: the schema and the table's pages come from the cache. The page count is taken from the header rather than from the file's size. If the file at `DB_DATABASE` is deleted or replaced, for example renamed over, the worker notices at the start of the next transaction, when it compares the path's device and inode numbers with the open file's, and opens the path again.
 
 #### Limitations
 
-- There is no SQL parser. The driver serves the Eloquent calls listed above (`find`, `findOrFail`, `all`, `count`, `create`, `save` and `delete`) and the `migrate`, `migrate:fresh` and `db:seed` commands.
-- A model's fields must be its table's columns, in the same order. The migration creates them that way.
-- Indexes are not maintained. Writes to a table that has an index are refused with a 500, while reads still work. Triggers do not fire.
+- The SQL is the subset described above. Joins, subqueries, `GROUP BY`, `HAVING`, `DISTINCT`, compound `SELECT`s, `CASE`, `CAST`, `COLLATE`, arithmetic and `||`, functions other than `count(*)`, `ALTER TABLE`, views, triggers, upserts, `RETURNING`, `PRAGMA` and `BEGIN`/`COMMIT` are refused with SQLite's error for them, such as `near "group": syntax error` or `no such function: upper`.
+- In assembly, the query builder is the set of calls in the first table. `where()` compares one string field for equality, and there is no general chain of `where`, `orderBy` and `limit` calls. `db:query` accepts the whole subset.
+- `save()` writes every field and `updated_at`, rather than only the attributes that changed.
+- Only `=` selects an index. Ranges, `IN` lists and `ORDER BY` do not use one, and every sort is done in memory.
+- A table is read-only to the driver when it has `CHECK` constraints, foreign keys, triggers, `STRICT`, `ON CONFLICT` clauses other than `ABORT`, `DEFAULT` expressions other than a literal or the current time, collations other than `BINARY`, or an index that is partial, on an expression, `DESC`, or in another collation. Writes to such a table are refused with a `500`, for example `this driver cannot write to users because of a trigger`, while reads still work. Tables `WITHOUT ROWID`, tables with generated columns, virtual tables and definitions the parser cannot read cannot be used at all.
 - Databases in WAL mode are refused (run `PRAGMA journal_mode=DELETE` to convert one), and databases with `auto_vacuum` enabled are read-only.
-- A row written by the driver must fit in half a page, which is 2 KiB with 4096-byte pages. Larger rows written by other clients are read through their overflow pages.
+- The flat-file driver does not enforce unique indexes.
 - The journal is synced once before the database file is written, and the database is synced before the journal is deleted. SQLite's default, `synchronous=FULL`, syncs the journal twice.
 - One write transaction can touch at most 2,048 pages (16 MiB of page buffers), including the pages kept from earlier transactions. At most 256 pages (2 MiB) are kept from one transaction to the next. A transaction that needs more is a `507`.
 
@@ -684,12 +782,13 @@ Each worker keeps the database file open between transactions, and keeps the pag
 | Situation                                  | Response                                                                                                 |
 | ------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
 | The database file does not exist           | `500`: Database file at path [storage/database/database.sqlite] does not exist. Ensure this is an absolute path to the database. |
-| The table does not exist                   | `500`: SQLSTATE[HY000]: General error: 1 no such table: users. Did you run \`armtisan migrate\`?           |
+| The table does not exist                   | `500`: SQLSTATE[HY000]: General error: 1 no such table: users                                             |
+| A unique index already holds the value     | `500`: SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: users.email           |
 | Another connection holds the lock for more than five seconds | `500`: SQLSTATE[HY000]: General error: 5 database is locked                            |
 | The file is not a valid database           | `500`: SQLSTATE[HY000]: General error: 11 database disk image is malformed                                |
 | A row is missing                           | `404`, as with the default driver                                                                        |
 
-As with every `500`, the message is shown only when `APP_DEBUG` is true. Console commands print it with the error.
+A message raised while a statement runs ends the way Laravel's `QueryException` ends it, with the connection and the statement, each `?` replaced by its binding: `(Connection: sqlite, SQL: select * from "users" where "users"."id" = 1 limit 1)`. As with every `500`, the message is shown only when `APP_DEBUG` is true. Console commands print it with the error.
 
 #### Testing Against SQLite
 
@@ -697,11 +796,28 @@ As with every `500`, the message is shown only when `APP_DEBUG` is true. Console
 DB_CONNECTION=sqlite ./armtisan test
 ```
 
-This runs the whole suite against SQLite. The three tests that edit `users.db` byte by byte are skipped. `tests/Feature/SqliteTest.sh` runs with either setting: it starts its own instance with `DB_CONNECTION=sqlite` and checks each database the driver writes with the `sqlite3` CLI, using `PRAGMA integrity_check`. It covers 20,000 inserts to a b-tree three levels deep, deletes spread across thousands of pages, a 512-byte-page database grown four levels deep and emptied again, `sqlite3` and the application writing at the same time, a `sqlite3` write between two requests to the same worker, a database file deleted or replaced under a running worker, and hot journals left by a killed `sqlite3` and by a killed application.
+This runs the whole suite against SQLite. The three tests that edit `users.db` byte by byte are skipped. Two files run with either setting. Each starts its own instance with `DB_CONNECTION=sqlite` and checks the database with the `sqlite3` CLI, using `PRAGMA integrity_check`, which also checks every index against its table.
+
+`tests/Feature/SqlTest.sh` sends the same statements to `db:query` and to `sqlite3` on one database file and requires the same rows. The statements cover `WHERE` combinations, comparisons across types, `IN`, `LIKE` and `ESCAPE`, `IS NULL`, `BETWEEN`, `ORDER BY` on several columns in both directions, `LIMIT` and `OFFSET`, `count(*)`, bindings, and the error messages. The file also writes through indexes from both the application and `sqlite3`, compares the rows an index finds with those of a full scan (`INDEXED BY` against `NOT INDEXED`), and checks with `EXPLAIN QUERY PLAN` that `sqlite3` uses the indexes the application maintains. It covers unique indexes, overflow pages, tables whose columns are in another order, and the statement cache across a schema change.
+
+`tests/Feature/SqliteTest.sh` covers the file format: 20,000 inserts to a b-tree three levels deep, deletes spread across thousands of pages, a 512-byte-page database grown four levels deep and emptied again, `sqlite3` and the application writing at the same time, a `sqlite3` write between two requests to the same worker, a database file deleted or replaced under a running worker, and hot journals left by a killed `sqlite3` and by a killed application.
 
 Setting `DB_TEST_CRASH=1` makes a write transaction kill its own process right after it writes its first database page, which leaves a hot journal behind. The suite uses it to check that both `sqlite3` and the driver roll such a transaction back.
 
-The driver lives in `framework/src/Database/SQLite/`: `Pager.s` handles the file, locks, page cache, freelist and journal, `BTree.s` the table b-trees, `Record.s` the record format and the conversion to and from structs, and `Connection.s` the schema and the Eloquent entry points.
+The driver lives in `framework/src/Database/SQLite/`:
+
+| File           | Contents                                                                         |
+| -------------- | -------------------------------------------------------------------------------- |
+| `Pager.s`      | The file, locks, page cache, freelist and journal                                |
+| `BTree.s`      | Table b-trees                                                                    |
+| `Index.s`      | Index b-trees and the index record format                                        |
+| `Value.s`      | Values, the record format, affinity and comparison                               |
+| `Parser.s`     | The tokenizer and the parser                                                     |
+| `Schema.s`     | Tables and indexes read from `sqlite_schema`, and overflow payloads              |
+| `Exec.s`       | Name resolution, the planner, the executor and the statement cache               |
+| `Write.s`      | `INSERT`, `UPDATE` and `DELETE`, constraints, `sqlite_sequence`, `CREATE` and `DROP` |
+| `Record.s`     | Dates and times                                                                  |
+| `Connection.s` | The Eloquent calls as SQL, and the conversion between rows and structs           |
 
 ---
 
@@ -1093,6 +1209,7 @@ Welcome to laravel-asm. Your account is ready.
 | `./armtisan build`                                         | Assemble and link `build/armtisan` (about 95 ms)                    |
 | `./armtisan serve`                                         | Start the server on [localhost:8000](http://localhost:8000)         |
 | `./armtisan migrate`, `migrate:fresh [--seed]`, `db:seed`  | Create, drop and seed the tables                                    |
+| `./armtisan db:query "select ..." [binding ...]`           | Run one SQL statement against the SQLite database (see [Running SQL](#running-sql)) |
 | `./armtisan route:list`                                    | List every route, sorted by URI                                     |
 | `./armtisan make:controller Name`                          | Write `app/Http/Controllers/Name.s` from `stubs/`                   |
 | `./armtisan make:middleware Name`                          | Write `app/Http/Middleware/Name.s`                                  |
@@ -1193,7 +1310,7 @@ On `/up` it serves 2.3 times as many. `/up` does almost no work in any of these 
 
 Caveats:
 
-- On SQLite, our driver reads the file format directly and parses no SQL; the others send a SQL query through their ORM and the SQLite library.
+- On SQLite, every framework runs `find()` as a SQL statement. Ours parses it once per worker into its statement cache and executes it against the file format with its own engine; the others send it through their ORM and the SQLite library.
 - `/up` does different work in every framework.
 - Each server gets one pinned vCPU of a 16-vCPU instance, and the load generator runs on four others over the Docker bridge. Laravel's published benchmark used a 1-vCPU instance and a 20-minute k6 ramp capped at 2,000 requests per second across the network, so its numbers are not comparable with these.
 
@@ -1262,7 +1379,7 @@ my-app/
 ├── framework/                     # what vendor/laravel would be, in AArch64
 │   ├── include/laravel.inc        # the service container, as macros
 │   └── src/                       # Console, Database, Foundation, Http, Routing, Session, Support, View
-│       └── Database/SQLite/       # the SQLite driver: pager, b-trees, records, connection
+│       └── Database/SQLite/       # the SQLite driver: pager, b-trees, SQL parser, planner, executor
 ├── resources/views/               # *.blade.html, embedded with .incbin
 ├── routes/
 │   ├── web.s
