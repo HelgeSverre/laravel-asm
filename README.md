@@ -729,7 +729,7 @@ A statement is parsed into a tree, and a tree-walking executor runs it. The plan
 - Equalities on the leading columns of an index are a seek in that index, followed by a lookup of each matching row by its rowid. When several indexes qualify, the one with the most leading columns covered is used. `where('email', $email)` uses `users_email_unique` this way.
 - Anything else is a scan of the table in rowid order.
 
-The whole `WHERE` clause is then evaluated against each row that the access path produces. For `ORDER BY`, the rows are sorted in memory with a stable merge sort, unless the order requested is the rowid order a scan already produces. `LIMIT` and `OFFSET` are applied last; when no sort is needed, the scan stops as soon as the limit is reached.
+The whole `WHERE` clause is then evaluated against each row that the access path produces. For `ORDER BY`, the rows are sorted in memory with a stable merge sort, unless the order requested is the rowid order a scan already produces. `LIMIT` and `OFFSET` are applied last; when no sort is needed, the scan stops as soon as the limit is reached. `count(*)` without a `WHERE` clause adds up the cell counts of the table's leaf pages and decodes no rows.
 
 #### Indexes
 
