@@ -836,7 +836,12 @@ fn rs_select
         save    x23, x24
         mov     x19, x0
         ldr     x9, [x19, #ST_complex]  // past one table: Query.s
-        cbz     x9, 0f
+        cbnz    x9, 01f
+        bl      qx_wants                // and ORDER BY, IN and ranges, which it reads by index
+        cbnz    x0, 01f
+        mov     x0, x19
+        b       0f
+01:     mov     x0, x19
         bl      qx_resolve_top
         b       .Lrsel_done
 0:

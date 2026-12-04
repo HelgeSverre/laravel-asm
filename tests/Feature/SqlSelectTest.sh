@@ -351,3 +351,138 @@ select x.a, count(*) from t x group by t.a
 select sum(v) from big
 SQL
 }
+
+qs_fixture_access() { # indexes on one and two columns, a UNIQUE one, a NOCASE one, mixed types, and
+    # tables of a few thousand rows, so the b-trees have interior pages
+    rm -f "$QS_DB" "$QS_DB-journal"
+    qs3 "CREATE TABLE t (id integer primary key, a int, b int, c text, d real);
+         CREATE INDEX ta ON t (a);
+         CREATE INDEX tbc ON t (b, c);
+         INSERT INTO t VALUES (1, 3, 1, 'x', 1.0), (2, 1, 2, 'y', 2.5), (3, 2, 1, 'a', 3.0), (4, 1, 1, 'b', NULL),
+             (5, NULL, 2, 'x', 4.5), (6, 3, NULL, 'q', 0.5), (7, 'abc', 1, 'z', 1.5), (8, x'01', 2, NULL, NULL);
+         CREATE TABLE w (id integer primary key, name text, n numeric);
+         CREATE INDEX wn ON w (name);
+         CREATE INDEX wnum ON w (n);
+         INSERT INTO w VALUES (1, '1', 1), (2, '2', '2'), (3, 'abc', 'x'), (4, x'31', 1.5), (5, NULL, NULL), (6, '10', 10);
+         CREATE TABLE u (id integer primary key, x int, y int, z text);
+         CREATE UNIQUE INDEX ux ON u (x);
+         CREATE INDEX uy ON u (y);
+         CREATE INDEX uy2 ON u (y, x);
+         INSERT INTO u VALUES (1, 10, 1, 'p'), (2, 20, 1, 'q'), (3, 30, 2, 'r'), (4, 40, 2, 's'), (5, 50, NULL, 't'), (6, NULL, 3, 'u');
+         CREATE TABLE nc (id integer primary key, k text collate nocase, v int);
+         CREATE INDEX nck ON nc (k);
+         INSERT INTO nc (k, v) VALUES ('a', 1), ('B', 2), ('b', 3), ('A', 4), ('c', 5);
+         CREATE TABLE big (id integer primary key, k int, s text, r real, g text);
+         CREATE INDEX bk ON big (k);
+         CREATE INDEX bgs ON big (g, s);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+         INSERT INTO big SELECT i * 3, (i * 7919) % 257, printf('s%05d-%s', (i * 104729) % 5003, 'abcdefghijklmnopqrstuvwxyz'), i / 7.0, char(65 + i % 5) FROM n;
+         CREATE TABLE posts (id integer primary key autoincrement, user_id integer not null, title varchar(255), created_at datetime);
+         CREATE INDEX posts_user_id_index ON posts (user_id);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500)
+         INSERT INTO posts (user_id, title, created_at) SELECT (i * 31) % 40 + 1, 'post ' || i, datetime('2026-01-01', '+' || i || ' hours') FROM n;"
+}
+
+test_sql_select_in_and_ranges_find_the_rows_sqlite_finds() {
+    qs_fixture_access
+    qs_same <<'SQL'
+select id from t where id in (3, 1, 2, 3, 1.0)
+select id from t where id in ('2', 3.0, 4.5, null, x'01')
+select id from t where id in ()
+select id from t where id = null
+select id from t where id > 2.5 and id <= 5.5
+select id from t where id between 3 and 5
+select id from t where 3 > id
+select id from t where id < 'x'
+select id from t where id > 'x'
+select id from t where id >= 9223372036854775807
+select id from t where id > 1e30
+select id from t where id < -1e30
+select id from t where id > -9223372036854775808
+select id, a from t where a in (3, 1, '1')
+select id, a from t where a in (null)
+select id, a from t where a in (1, null)
+select id, a from t where a > 1
+select id, a from t where a < 3
+select id, a from t where 2 <= a
+select id, a from t where a >= '1'
+select id, a from t where a < 'b'
+select id, a from t where a between 1 and 2
+select id, a from t where a > 1 and a > 2
+select id, a from t where a >= 1 and a <= 1
+select id, a from t where a > 3 and a < 1
+select id, a from t where a > x'00'
+select id, b, c from t where b = 1 and c > 'a'
+select id, b, c from t where b in (2, 1) and c in ('x', 'b', 'a')
+select id, b, c from t where b = 1 and c between 'b' and 'y'
+select id, b, c from t where b < 2 and c is not null
+select id from t where id > 5 and a = 3
+select id from t where id in (1, 2) and a = 3
+select * from t where a > 5 and b = 1
+select id, d from t where d > 1
+select id, name from w where name in (1, 2, '10')
+select id, name from w where name > 1
+select id, name from w where name < 'b'
+select id, n from w where n in ('1', 2.0, 'x')
+select id, n from w where n > '1.2'
+select id, n from w where n between 1 and 9
+select * from u where x = 20 and y = 1
+select * from u where x > 10 and y = 2
+select * from u where y in (2, 1)
+select id, x from u where x > 15
+select * from nc where k = 'a'
+select * from nc where k > 'a'
+select * from nc where k in ('A', 'c')
+select id from nc where k collate binary = 'a'
+select count(*) from big where k = 5
+select count(*) from big where k in (1, 2, 3, 300)
+select count(*) from big where k between 10 and 20
+select id, k from big where k in (7, 3) and id > 4000
+select id from big where id between 2990 and 3010
+select id from big where id in (9000, 3, 6000, 4500, 4501)
+select id, g, s from big where g = 'C' and s > 's04990' limit 5
+select id, g, s from big where g in ('B', 'D') and s < 's00020'
+select id from big where r > 400 and r < 401
+select k, count(*) from big where k < 3 group by k
+select distinct k from big where k < 5
+select * from "posts" where "posts"."user_id" in (1, 2, 3)
+select * from "posts" where "posts"."user_id" in (5, 3) and "created_at" > '2026-01-05'
+select count(*) from posts where created_at between '2026-01-02' and '2026-01-03'
+select id from posts where id > 490
+select 1 where 2 in (1, 2)
+select 1 where 1 < 2
+SQL
+}
+
+test_sql_select_rows_come_in_the_order_sqlite_gives_them() {
+    qs_fixture_access
+    qs_same <<'SQL'
+select id from t where id in (3, 1, 2) order by id desc
+select id, a from t where a in (3, 1) order by a
+select id, a from t where a in (3, 1) order by a, id
+select * from t order by a
+select * from t order by a, id
+select * from t order by b, c
+select * from t order by b, c, id
+select * from t order by id
+select * from t where b = 1 order by c
+select id, d from t where d < 2.5 order by d
+select id from t where a > 0 limit 2
+select id from t where a > 0 limit 2 offset 1
+select id from t where a > 0 order by a limit 3
+select * from u where y = 1
+select * from u where y in (2, 1) order by y
+select * from u where x in (50, 10) order by x desc
+select * from u order by x
+select * from u order by y
+select * from u order by y, x
+select * from nc order by k
+select id, s from big where g = 'A' order by s limit 4
+select id from big where k > 250 order by k, id limit 10
+select id from big order by k limit 5
+select id from big order by g, s limit 5
+select * from posts where user_id = 7 order by id desc
+select * from posts where user_id = 7 order by created_at
+select id from posts where id >= 495 order by id
+SQL
+}

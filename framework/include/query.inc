@@ -101,14 +101,12 @@
         .set AGK_MAX, 6
         .set AGK_GCONCAT, 7
 
-// How a FROM item's rows are read (FI_access)
+// How a FROM item's rows are read (FI_access, Access.s)
         .set AX_SCAN, 0                 // every row, in rowid order
-        .set AX_ROWID, 1                // rowid = FI_keys[0]
-        .set AX_ROWIN, 2                // rowid IN FI_in
-        .set AX_ROWRANGE, 3             // rowid between FI_lo and FI_hi
-        .set AX_INDEX, 4                // the index's first FI_nkeys columns = FI_keys
-        .set AX_INDEXIN, 5              // and the next one IN FI_in
-        .set AX_INDEXRANGE, 6           // and the next one between FI_lo and FI_hi
-        .set AX_SUB, 7                  // a subquery's rows, made once per execution
+        .set AX_ROWID, 1                // rowid = or IN FI_keys[0], or between FI_lo and FI_hi
+        .set AX_INDEX, 2                // the index's first FI_nkeys columns = or IN FI_keys, then
+                                        // the next one (the rowid after the last) between FI_lo
+                                        // and FI_hi
+        .set AX_SUB, 3                  // a subquery's rows, made once per execution
 
         .endif  // QUERY_INC

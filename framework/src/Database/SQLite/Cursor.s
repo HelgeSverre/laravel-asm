@@ -311,17 +311,20 @@ fn qc_isettle
 9:      restore x19, x20
         ret_fn
 
-// qc_iseek(x0 cursor, x1 key, x2 bytes, x3 fields) -> x0 = 1 if the cursor is on an entry: the
-// first whose first `fields` fields are at or after the key's
+// qc_iseek(x0 cursor, x1 key, x2 bytes, x3 fields, x4 tie) -> x0 = 1 if the cursor is on an
+// entry: the first whose first `fields` fields are at or after the key's (tie -1), or after
+// them (tie 1)
 fn qc_iseek
         save    x19, x20
         save    x21, x22
         save    x23, x24
         save    x25, x26
+        save    x27, x28
         mov     x19, x0
         mov     x20, x1
         mov     x21, x2
         mov     x22, x3
+        mov     x27, x4
         mov     x23, #0                 // level
         ldr     x24, [x19, #QC_root]
 1:      mov     x0, x19
@@ -338,7 +341,7 @@ fn qc_iseek
 2:      mov     x2, x20
         mov     x3, x21
         mov     x4, x22
-        mov     x5, #-1
+        mov     x5, x27
         bl      ix_search
         add     x9, x19, #QC_idx
         str     x0, [x9, x23, lsl #3]
@@ -356,6 +359,7 @@ fn qc_iseek
         str     x23, [x19, #QC_lvl]
         mov     x0, x19
         bl      qc_isettle
+        restore x27, x28
         restore x25, x26
         restore x23, x24
         restore x21, x22

@@ -170,39 +170,6 @@ fn qx_loop
         restore x19, x20
         ret_fn
 
-// qx_cursor(x0 item) -> x0 = its cursor, made once per execution of the statement
-fn qx_cursor
-        save    x19, x20
-        mov     x19, x0
-        ldr     x9, [x19, #FI_gen]
-        la      x10, ex_gen
-        ldr     x10, [x10]
-        cmp     x9, x10
-        b.eq    1f
-        str     x10, [x19, #FI_gen]
-        ldr     x9, [x19, #FI_table]
-        ldr     x0, [x9, #TB_root]
-        bl      qc_new
-        str     x0, [x19, #FI_cur]
-1:      ldr     x0, [x19, #FI_cur]
-        restore x19, x20
-        ret_fn
-
-// qx_open(x0 item) -> x0 = 1 if the item has a first row, the cursor on it
-fn qx_open
-        save    x19, x20
-        mov     x19, x0
-        bl      qx_cursor
-        bl      qc_tfirst
-        restore x19, x20
-        ret_fn
-
-// qx_next(x0 item) -> x0 = 1 if the item has another row, the cursor on it
-fn qx_next
-        ldr     x0, [x0, #FI_cur]
-        bl      qc_tnext
-        ret_fn
-
 // qx_load(x0 item): its cursor's row into its slots
 fn qx_load
         save    x19, x20
@@ -519,8 +486,17 @@ fn qx_sortcmp
         ret_fn
 
 // qx_msort(x0 array, x1 count, x2 cmp, x3 context) -> x0 = the array sorted by cmp(x0 context,
-// x1 a, x2 b): a bottom-up merge sort, stable, so ties keep the order they came in
-fn qx_msort
+// x1 a, x2 b): a bottom-up merge sort, stable, so ties keep the order they came in. Its scratch
+// lasts the execution; qx_msort_tmp's is the arena's, for the current row.
+leaf qx_msort
+        mov     x4, #0
+        b       .Lmsort
+leaf qx_msort_tmp
+        mov     x4, #1
+.Lmsort:
+        paciasp
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
         save    x19, x20
         save    x21, x22
         save    x23, x24
@@ -533,8 +509,11 @@ fn qx_msort
         cmp     x20, #2
         b.lo    8f
         lsl     x0, x20, #3
+        cbnz    x4, 11f
         bl      qx_keep_alloc
-        mov     x21, x0                 // the other half of the ping-pong
+        b       12f
+11:     bl      arena_alloc
+12:     mov     x21, x0                 // the other half of the ping-pong
         mov     x22, #1                 // run width
 1:      cmp     x22, x20
         b.hs    8f

@@ -1973,13 +1973,19 @@ fn qx_plan
         mov     x0, x19
         ldr     x1, [x22, #FI_on]
         bl      qx_place
-11:     str     xzr, [x22, #FI_access]
-        add     x21, x21, #1
+11:     add     x21, x21, #1
         b       1b
-2:      ldr     x9, [x20, #ST_norder]
-        cmp     x9, #0
-        cset    x9, ne
-        str     x9, [x19, #QX_needsort]
+2:      mov     x21, #0                 // each item's access, once every term is placed
+3:      ldr     x9, [x19, #QX_nfrom]
+        cmp     x21, x9
+        b.hs    4f
+        mov     x0, x19
+        mov     x1, x21
+        bl      qx_access
+        add     x21, x21, #1
+        b       3b
+4:      mov     x0, x19
+        bl      qx_aorder
         restore x21, x22
         restore x19, x20
         ret_fn

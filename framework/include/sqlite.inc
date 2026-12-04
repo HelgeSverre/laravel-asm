@@ -210,14 +210,14 @@
         .set FI_base, 80                // its columns are ex_row slots base.., the rowid after them
         .set FI_ncols, 88
         .set FI_hide, 96                // a byte per column: 1 if USING or NATURAL folded it away
-        .set FI_access, 104             // AX_*
-        .set FI_index, 112
-        .set FI_nkeys, 120              // equalities on the index's leading columns
-        .set FI_keys, 128
-        .set FI_in, 136                 // IN on the next index column, or on the rowid
-        .set FI_lo, 144                 // a range on the next index column, or on the rowid
-        .set FI_loinc, 152
-        .set FI_hi, 160
+        .set FI_access, 104             // AX_*: how its rows are found (Access.s)
+        .set FI_index, 112              // AX_INDEX: the index
+        .set FI_nkeys, 120              // leading columns (or the rowid) that = or IN fix
+        .set FI_keys, 128               // their terms: (term, side) pairs, side 2 for IN
+        .set FI_desc, 136               // reserved: read backwards
+        .set FI_lo, 144                 // a lower bound on the column after them: the term, or 0
+        .set FI_loinc, 152              // 1 if inclusive, + 2 if the column is the term's right side
+        .set FI_hi, 160                 // an upper bound, the same way
         .set FI_hiinc, 168
         .set FI_nfilt, 176              // terms tested on each of its rows
         .set FI_filt, 184
@@ -226,14 +226,14 @@
         .set FI_cur, 208                // its cursors, and the execution they were made for
         .set FI_icur, 216
         .set FI_gen, 224
-        .set FI_state, 232              // running: 0 not started, 1 on a row, 2 done
-        .set FI_pn, 240                 // the keys to seek, one after the other
+        .set FI_state, 232
+        .set FI_pn, 240                 // running: the seeks to make, how many
         .set FI_pv, 248
-        .set FI_pi, 256
-        .set FI_lokey, 264
-        .set FI_lolen, 272
-        .set FI_hikey, 280
-        .set FI_hilen, 288
+        .set FI_pi, 256                 // the one being read
+        .set FI_sfields, 264            // index seeks: fields of each start key, and -1 to start
+        .set FI_stie, 272               // at the entries equal to it, 1 to start after them
+        .set FI_efields, 280            // fields of each end key, and 1 if the entries equal to
+        .set FI_eincl, 288              // it are in
         .set FI_rlo, 296
         .set FI_rhi, 304
         .set FI_rflags, 312
