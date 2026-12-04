@@ -25,9 +25,10 @@ qx_ordinals:    .ascii "thstndrd"
 
         .bss
         .balign 8
-        .global ex_gen, qx_curq, qx_floor, qx_used
+        .global ex_gen, qx_curq, qx_floor, qx_used, qx_rstmt
 ex_gen:         .skip 8                 // bumped by every statement: what was made for an older one is stale
 qx_curq:        .skip 8                 // the SELECT being resolved, or 0
+qx_rstmt:       .skip 8                 // the statement being resolved
 qx_aggok:       .skip 8                 // aggregates are allowed where names are being resolved
 qx_aggmsg:      .skip 8                 // else: 0 "misuse of aggregate function", 1 "misuse of
                                         // aggregate:", 2 not allowed in GROUP BY
@@ -43,8 +44,10 @@ qx_used:        .skip QX_MAXSLOT        // a byte per slot: 1 read outside an ag
 // Memory
 // ---------------------------------------------------------------------------------------------
 
-// qx_reset(): ex_resolve, before a statement's names are resolved
+// qx_reset(x0 stmt): ex_resolve, before a statement's names are resolved
 leaf qx_reset
+        la      x9, qx_rstmt
+        str     x0, [x9]
         la      x9, qx_curq
         str     xzr, [x9]
         la      x9, qx_aggok
@@ -729,6 +732,9 @@ fn qx_resolve_name
         cbnz    x0, 9f
 8:      ldr     x20, [x20, #QX_up]      // the enclosing SELECT
         cbnz    x20, .Lrn_level
+        mov     x0, x19                 // the table an UPDATE or DELETE writes: Subquery.s
+        bl      qs_outer_name
+        cbnz    x0, 9f
         ldr     x9, [x19, #EX_c]        // TRUE and FALSE, when nothing has the name
         cbnz    x9, .Lrn_none
         ldp     x0, x1, [x19, #EX_a]
@@ -1280,14 +1286,32 @@ fn qx_err_start0
         bl      sq_append
         ret_fn
 
-// qx_from_sub(x0 SELECT, x1 item): (SELECT ...) in FROM
+// qx_from_sub(x0 SELECT, x1 item): (SELECT ...) in FROM, resolved as a SELECT of its own whose
+// names see the SELECTs around this one but not this one's FROM items. Its rows are made when
+// the item is opened (Subquery.s); reading an enclosing SELECT, it makes this one correlated.
 fn qx_from_sub
-        lit     x0, x1, "this driver does not read subqueries in FROM"
-        mov     x2, #0
-        mov     x3, #0
-        mov     x4, #0
-        mov     x5, #0
-        bl      ex_refuse3
+        save    x19, x20
+        save    x21, x22
+        mov     x19, x0
+        mov     x20, x1
+        ldr     x0, [x20, #FI_sub]
+        ldr     x1, [x19, #QX_up]
+        bl      qx_resolve_select
+        mov     x21, x0
+        ldr     x9, [x20, #FI_sub]
+        ldr     x9, [x9, #ST_ncol]
+        str     x9, [x20, #FI_ncols]
+        ldr     x9, [x21, #QX_corr]
+        cbz     x9, 9f
+        str     x9, [x19, #QX_corr]
+        ldr     x9, [x21, #QX_refmax]
+        ldr     x10, [x19, #QX_refmax]
+        cmp     x10, x9
+        csel    x10, x10, x9, gt
+        str     x10, [x19, #QX_refmax]
+9:      restore x21, x22
+        restore x19, x20
+        ret_fn
 
 // qx_using(x0 SELECT): USING (...) and NATURAL become ON terms; the right item's columns are
 // hidden from unqualified names and from *
@@ -2076,12 +2100,8 @@ fn qx_resolve_node
         ldr     x9, [x0, #EX_op]
         cmp     x9, #EK_STAR
         b.eq    1f
-        lit     x0, x1, "this driver does not run subqueries yet"
-        mov     x2, #0
-        mov     x3, #0
-        mov     x4, #0
-        mov     x5, #0
-        bl      ex_refuse3
+        bl      qs_resolve              // Subquery.s
+        ret_fn
 1:      lit     x0, x1, "near \"*\": syntax error"
         bl      qx_fail
 
@@ -2098,6 +2118,11 @@ fn qx_eval_node
         add     x10, x10, x9, lsl #5
         svcopy  x1, x10
         ret_fn
-8:      mov     x0, x1
+8:      sub     x9, x9, #EK_SUBQ        // subqueries: Subquery.s
+        cmp     x9, #(EK_INSUB - EK_SUBQ)
+        b.hi    81f
+        bl      qs_eval
+        ret_fn
+81:     mov     x0, x1
         bl      fx_null
         ret_fn

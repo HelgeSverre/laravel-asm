@@ -81,7 +81,7 @@ fn qx_run
         ldr     x0, [x20, #ST_ncol]
         add     x0, x0, #1
         lsl     x0, x0, #5
-        bl      qx_keep_alloc
+        bl      qx_cache_alloc
         str     x0, [x19, #QX_obuf]
 2:      ldr     x0, [x19, #QX_pre]
         cbz     x0, 3f
@@ -176,12 +176,17 @@ fn qx_loop
 fn qx_load
         save    x19, x20
         mov     x19, x0
-        ldr     x0, [x19, #FI_cur]
+        ldr     x9, [x19, #FI_access]
+        cmp     x9, #AX_SUB
+        b.ne    1f
+        bl      qs_sub_load             // Subquery.s
+        b       9f
+1:      ldr     x0, [x19, #FI_cur]
         bl      qc_trow
         ldr     x3, [x19, #FI_table]
         ldr     x4, [x19, #FI_base]
         bl      qx_loadrow
-        restore x19, x20
+9:      restore x19, x20
         ret_fn
 
 // qx_loadrow(x0 payload, x1 bytes, x2 rowid, x3 table, x4 first slot): as ex_load, into the

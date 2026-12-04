@@ -32,7 +32,7 @@ fn qc_new
         save    x19, x20
         mov     x19, x0
         mov     x0, #QC_SIZE
-        bl      qx_keep_alloc
+        bl      qx_cache_alloc
         mov     x20, x0
         mov     w1, #0
         mov     x2, #QC_SIZE
@@ -41,6 +41,16 @@ fn qc_new
         mov     x0, x20
         restore x19, x20
         ret_fn
+
+// qc_forget(x0 cursor): every level's page is read again when next wanted (the database may
+// have been written since)
+leaf qc_forget
+        add     x9, x0, #QC_pg
+        mov     x10, #SQ_MAXDEPTH
+1:      str     xzr, [x9], #8
+        subs    x10, x10, #1
+        b.ne    1b
+        ret
 
 // qc_level(x0 cursor, x1 level, x2 pgno) -> x0 = the page, as the cursor holds it, x1 = its
 // b-tree header
@@ -57,7 +67,7 @@ fn qc_level
         cbnz    x22, 1f
         la      x9, sq_pgsz
         ldr     x0, [x9]
-        bl      qx_keep_alloc
+        bl      qx_cache_alloc
         mov     x22, x0
         add     x9, x19, #QC_buf
         str     x22, [x9, x20, lsl #3]

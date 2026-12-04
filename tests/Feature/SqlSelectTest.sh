@@ -564,3 +564,139 @@ select * from t join m using (nope)
 select * from t natural join m on t.id = m.id
 SQL
 }
+
+test_sql_select_subqueries_give_what_sqlite_gives() {
+    qs_fixture_joins
+    qs_same <<'SQL'
+select * from "users" where exists (select * from "posts" where "users"."id" = "posts"."user_id")
+select "users".*, (select count(*) from "posts" where "users"."id" = "posts"."user_id") as "posts_count" from "users"
+select * from "users" where not exists (select * from "posts" where "users"."id" = "posts"."user_id")
+select * from "users" where exists (select * from "posts" where "users"."id" = "posts"."user_id" and "score" > 5)
+select * from "users" where (select count(*) from "posts" where "users"."id" = "posts"."user_id") >= 9
+select (select 1)
+select (select name from users where id = 3)
+select (select name from users where id = 999)
+select (select name from users order by name desc limit 1)
+select id, (select max(score) from posts where user_id = users.id) from users where id < 6
+select users.id, (select title from posts where posts.user_id = users.id order by id desc limit 1) as last from users limit 5
+select (select a from t where id = x.id) from t x
+select coalesce((select v from m where id = t.id), -1) from t
+select a, (select group_concat(id) from m where m.k = t.b) from t
+select exists (select 1 from t where a = 99)
+select not exists (select 1 from t where a = 10)
+select count(*) from posts where exists (select 1 from comments where comments.post_id = posts.id)
+select count(*) from posts p where (select count(*) from comments c where c.post_id = p.id) > 1
+select id, (select count(*) from comments where post_id = posts.id) as c from posts where user_id = 5 order by c desc, id
+select id from users order by (select count(*) from posts where user_id = users.id) desc, id limit 6
+select (select count(*) from posts where user_id = u.id) c, count(*) from users u group by c order by c
+select user_id, count(*) from posts group by user_id having count(*) > (select count(*) / 40 from posts) limit 5
+select sum((select count(*) from posts where user_id = users.id)) from users
+select * from t where a = (select max(a) from t)
+select * from t where (select count(*) from m where m.k = t.b) = 2
+select * from t where exists (select 1 from m where m.k = t.b and m.v > t.a / 10)
+select u.id from users u where exists (select 1 from posts p where p.user_id = u.id and exists (select 1 from comments c where c.post_id = p.id)) limit 8
+select id, (select (select count(*) from comments c where c.post_id = p.id) from posts p where p.user_id = users.id order by p.id limit 1) from users where id < 8
+select (select max(id) from posts) - (select min(id) from posts)
+SQL
+}
+
+test_sql_select_in_subqueries_give_what_sqlite_gives() {
+    qs_fixture_joins
+    qs_same <<'SQL'
+select id from users where id in (select user_id from posts where score = 6) limit 10
+select id from users where id not in (select user_id from posts where score = 6) limit 10
+select id from users where id in (select user_id from posts where user_id < 0)
+select id from users where id not in (select user_id from posts where user_id < 0) limit 3
+select id, user_id from posts where user_id in (select id from users where id < 4)
+select id, user_id from posts where user_id in (select id from users where name like 'user 3%')
+select id, user_id from posts where user_id in (select id + 0 from users where id in (7, 2, 7))
+select id, user_id from posts where user_id in (select '3' from users limit 1)
+select id from posts where id in (select post_id from comments where id < 10) order by id desc
+select id from posts where id in (select post_id from comments) and user_id = 4
+select * from tags where id in (select tag_id from post_tag where post_id in (select id from posts where user_id = 2))
+select users.id, posts.id from users join posts on posts.user_id = users.id and posts.id in (select post_id from comments where id < 5)
+select user_id, count(*) from posts group by user_id having user_id in (select id from users where id < 5)
+select 1 in (select a from t)
+select null in (select a from t)
+select null in (select a from t where 0)
+select 5 not in (select a from t)
+select '10' in (select a from t)
+select 'x' in (select b from t)
+select id, a in (select a from t where t.id > users.id) from users where id < 6
+select id, b in (select k from m where m.id = t.id) from t
+select * from t where b not in (select k from m)
+select * from t where b not in (select k from m where k is not null)
+select * from t where b in (select k collate nocase from m)
+select count(*) from posts where user_id not in (select id from users where id > 10)
+SQL
+}
+
+test_sql_select_subqueries_in_from_give_what_sqlite_gives() {
+    qs_fixture_joins
+    qs_same <<'SQL'
+select * from (select 1)
+select a from (select 1 as a, 2 as b) x
+select x.* from (select 1 a, 2 b) x
+select count(*) as aggregate from (select user_id from posts group by user_id) as "aggregate_table"
+select count(*) as aggregate from (select distinct "user_id" from "posts") as "aggregate_table"
+select * from (select id, name from users where id < 4) u where u.id > 1
+select u.name, p.title from (select * from users where id < 3) u join posts p on p.user_id = u.id
+select u.id, s.c from users u join (select user_id, count(*) c from posts group by user_id) s on s.user_id = u.id where u.id < 6
+select * from (select a, count(*) n from t group by a) order by n desc, a
+select max(n) from (select count(*) n from posts group by user_id)
+select * from (select * from m order by v desc limit 2)
+select * from t, (select count(*) from m)
+select id, (select count(*) from (select * from posts where user_id = users.id)) from users where id < 4
+select * from (select id from t) a join (select id from m) b using (id)
+select rowid from (select 1 a)
+select nope from (select 1 a)
+SQL
+}
+
+test_sql_select_subquery_errors_match_sqlite() {
+    qs_fixture_joins
+    qs_same <<'SQL'
+select (select 1, 2)
+select (select * from t)
+select 1 in (select 1, 2)
+select * from t where id = (select 1, 2)
+select * from t where id in (select nope from m)
+select * from t where exists (select 1 from m where m.nope = t.id)
+select * from (select 1 a) x where x.b = 1
+SQL
+}
+
+qs_write_same() { # qs_write_same < lines "STATEMENT ;; CHECK": the statement on two copies of the
+    # database, one through db:query and one through sqlite3; CHECK must then read the same
+    local line q c ours theirs oerr terr
+    while IFS= read -r line; do
+        [ -z "$line" ] && continue
+        q=${line%% ;; *}; c=${line#* ;; }
+        qs_fixture_joins
+        cp "$QS_DB" "$QS_DB.b"
+        oerr=$(qs_rows "$q" | grep -o 'General error: .*')
+        terr=$(sqlite3 "$QS_DB.b" "$q" 2>&1 >/dev/null | sed -n '1s/^\(Error: in prepare, \|Error: stepping, \|Parse error: \|Error: \)/General error: 1 /p' | sed 's/ (1)$//')
+        ours=$(qs3 "$c"); theirs=$(sqlite3 -nullvalue NULL "$QS_DB.b" "$c")
+        [ "$oerr" = "$terr" ] || fail "$q"$'\n'"        db:query: $oerr"$'\n'"        sqlite3:  $terr"
+        [ "$ours" = "$theirs" ] || fail "$q"$'\n'"        then $c: ${ours:0:300}"$'\n'"        sqlite3: ${theirs:0:300}"
+    done
+}
+
+test_sql_update_and_delete_run_subqueries_like_sqlite() {
+    qs_write_same <<'SQL'
+delete from t where id in (select id from m) ;; select * from t
+delete from t where b not in (select k from m where k is not null) ;; select * from t
+update t set a = (select max(v) from m) where id = 1 ;; select * from t
+delete from posts where user_id in (select id from users where id > 30) ;; select count(*), sum(id) from posts
+update posts set score = 99 where user_id = (select id from users where email = 'u7@example.com') ;; select id, score from posts where score = 99
+delete from t where exists (select 1 from m where m.id = t.id) ;; select * from t
+delete from posts where not exists (select 1 from comments where comments.post_id = posts.id) ;; select count(*), sum(id) from posts
+update t set a = (select v from m where m.id = t.id) ;; select * from t
+update users set name = (select title from posts where posts.user_id = users.id order by id limit 1) where id < 4 ;; select id, name from users where id < 5
+update t set a = (select count(*) from t t2 where t2.id < t.id) ;; select * from t
+update t set a = a + (select sum(a) from t t2 where t2.id <= t.id) ;; select * from t
+update m set v = (select count(*) from t where t.b = m.k) where exists (select 1 from t where t.b = m.k) ;; select * from m
+delete from t where id = (select 1, 2) ;; select * from t
+delete from t where id in (select id from m where m.id = t.nope) ;; select * from t
+SQL
+}

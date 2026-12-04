@@ -47,6 +47,7 @@ ex_ordinals:    .ascii "thstndrd"
         .bss
         .balign 16
         .global ex_sql, ex_binds, ex_stmt, ex_tb, ex_last, ex_stop, ex_row, ex_rvec, rs_tb, ex_sink
+        .global rs_qual
 ex_sql:         .skip 16                // the running statement's SQL, for error messages
 ex_binds:       .skip 16                // its bindings: values, count
 ex_sink:        .skip 16                // where its rows go: function, context
@@ -668,6 +669,9 @@ fn rs_expr
         cmp     x9, #EK_IS
         b.ne    2f
 1:      ldr     x0, [x19, #EX_a]
+        ldr     x1, [x19, #EX_b]
+        bl      qs_rowvalue             // Subquery.s: (SELECT a, b) is a row value
+        ldr     x0, [x19, #EX_a]
         bl      rs_expr
         ldr     x0, [x19, #EX_b]
         bl      rs_expr

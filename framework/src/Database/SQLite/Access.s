@@ -4,7 +4,9 @@
 // placed the terms; Select.s opens and steps it.
 //
 //   AX_SCAN   every row, in rowid order
-//   AX_ROWID  rowid = x, rowid IN (...) or a rowid range: a seek per value, or one for the range
+//   AX_ROWID  rowid = x, rowid IN (...) or a rowid range: a seek per value, or one for the range.
+//             IN (SELECT ...) is a list too, made once per execution (Subquery.s)
+//   AX_SUB    a subquery's rows, made when the item is first opened (Subquery.s)
 //   AX_INDEX  an index whose leading columns = or IN fix, then a range on the next column (the
 //             rowid after the last): a seek per combination of values, each row by its rowid
 //
@@ -140,7 +142,7 @@ fn qx_access
         mov     x9, #200
         str     x9, [sp, #40]
         ldr     x22, [x21, #FI_table]
-        cbz     x22, 90f
+        cbz     x22, 89f
         ldr     x23, [x21, #FI_ncols]
         add     x0, x23, #1
         lsl     x0, x0, #6
@@ -176,8 +178,8 @@ fn qx_access
         b       4f
 2:      ldr     x9, [x25, #CI_in]
         cbz     x9, 3f
-        ldr     x0, [x9, #EX_c]
-        bl      qx_le
+        mov     x0, x9
+        bl      qs_inest
         mov     x27, x0
         add     x1, x27, #16
         mov     x0, #43
@@ -270,6 +272,9 @@ fn qx_access
 80:     ldr     x0, [sp, #40]           // the terms the access leaves to test cut the rows
         bl      qx_adjust
         str     x0, [sp, #40]
+        b       90f
+89:     mov     x9, #AX_SUB             // a subquery's rows (Subquery.s)
+        str     x9, [x21, #FI_access]
 90:     ldr     x0, [sp]
         ldr     x1, [sp, #40]
         add     sp, sp, #48
@@ -704,8 +709,8 @@ fn qx_ixcost
         cbnz    x9, 2f
         ldr     x9, [x0, #CI_in]
         cbz     x9, 3f
-        ldr     x0, [x9, #EX_c]
-        bl      qx_le
+        mov     x0, x9
+        bl      qs_inest
         add     x24, x24, x0
 2:      add     x23, x23, #1
         b       1b
@@ -913,11 +918,13 @@ leaf qx_acol
         ldr     x12, [x10, #FI_ncols]
         cmp     x11, x12
         b.gt    8f
+        mov     x0, x11
         ldr     x13, [x10, #FI_table]
+        cbz     x13, 9f                 // a subquery's: no rowid
         ldr     x13, [x13, #TB_ipk]
         cmp     x11, x13
         csel    x0, x12, x11, eq
-        ret
+9:      ret
 8:      mov     x0, #-1
         ret
 
@@ -985,9 +992,14 @@ fn qx_gather
         bl      qx_acmp
         b       9f
 2:      cmp     x9, #EK_IN
-        b.ne    9f
+        b.ne    3f
         mov     x0, x19
         bl      qx_ain
+        b       9f
+3:      cmp     x9, #EK_INSUB
+        b.ne    9f
+        mov     x0, x19
+        bl      qx_ainsub
 9:      restore x19, x20
         ret_fn
 
@@ -1086,6 +1098,49 @@ fn qx_ain
         add     x22, x22, #1
         b       2b
 3:      mov     x0, x21
+        bl      qx_ci
+        ldr     x9, [x0, #CI_in]
+        cbnz    x9, 9f
+        str     x19, [x0, #CI_in]
+9:      restore x21, x22
+        restore x19, x20
+        ret_fn
+
+// qx_ainsub(x0 IN (SELECT ...) term): column IN (a subquery that reads no outer row), compared
+// with an affinity and a collation the b-tree's order agrees with
+fn qx_ainsub
+        save    x19, x20
+        save    x21, x22
+        mov     x19, x0
+        ldr     x9, [x19, #EX_d]        // NOT IN
+        cbnz    x9, 9f
+        ldr     x9, [x19, #EX_b]
+        ldr     x9, [x9, #ST_q]
+        ldr     x9, [x9, #QX_corr]
+        cbnz    x9, 9f
+        ldr     x0, [x19, #EX_a]
+        bl      qx_acol
+        tbnz    x0, #63, 9f
+        mov     x21, x0
+        la      x9, ac_fi
+        ldr     x9, [x9]
+        ldr     x10, [x9, #FI_ncols]
+        mov     x1, #AFF_INTEGER
+        cmp     x21, x10
+        b.eq    1f                      // the rowid: an integer, whatever the collation
+        ldr     x11, [x19, #EX_e]       // affinity | collation << 8
+        lsr     x11, x11, #8
+        cbnz    x11, 9f
+        ldr     x9, [x9, #FI_table]
+        ldr     x9, [x9, #TB_cols]
+        mov     x11, #CO_SIZE
+        madd    x9, x21, x11, x9
+        ldr     x1, [x9, #CO_aff]
+1:      ldr     x0, [x19, #EX_e]
+        and     x0, x0, #0xff
+        bl      qx_affok
+        cbz     x0, 9f
+        mov     x0, x21
         bl      qx_ci
         ldr     x9, [x0, #CI_in]
         cbnz    x9, 9f
@@ -1346,7 +1401,12 @@ fn qx_cursor
 fn qx_open
         save    x19, x20
         mov     x19, x0
-        bl      qx_cursor
+        ldr     x9, [x19, #FI_access]
+        cmp     x9, #AX_SUB
+        b.ne    0f
+        bl      qs_sub_open
+        b       9f
+0:      bl      qx_cursor
         ldr     x9, [x19, #FI_access]
         cmp     x9, #AX_ROWID
         b.eq    1f
@@ -1372,7 +1432,11 @@ fn qx_next
         save    x19, x20
         mov     x19, x0
         ldr     x9, [x19, #FI_access]
-        cmp     x9, #AX_ROWID
+        cmp     x9, #AX_SUB
+        b.ne    0f
+        bl      qs_sub_next
+        b       9f
+0:      cmp     x9, #AX_ROWID
         b.eq    1f
         cmp     x9, #AX_INDEX
         b.eq    2f
@@ -1542,7 +1606,9 @@ fn qx_rprobes
         mov     x9, #1
         b       .Lrp_set
 .Lrp_in:
-        ldr     x22, [x20, #EX_c]
+        mov     x0, x20
+        bl      qs_incount
+        mov     x22, x0
         lsl     x0, x22, #3
         bl      arena_alloc
         mov     x23, x0
@@ -1550,10 +1616,10 @@ fn qx_rprobes
         mov     x25, #0
 1:      cmp     x24, x22
         b.hs    2f
-        ldr     x9, [x20, #EX_b]
-        ldr     x0, [x9, x24, lsl #3]
-        mov     x1, sp
-        bl      ex_eval
+        mov     x0, x20
+        mov     x1, x24
+        mov     x2, sp
+        bl      qs_inval
         mov     x0, sp
         bl      qx_rowval
         add     x24, x24, #1
@@ -1914,7 +1980,9 @@ fn qx_ivals
         mov     x1, #1
         b       9f
 .Liv_in:
-        ldr     x21, [x19, #EX_c]
+        mov     x0, x19
+        bl      qs_incount
+        mov     x21, x0
         lsl     x0, x21, #3
         bl      arena_alloc
         mov     x22, x0                 // pointers
@@ -1925,11 +1993,11 @@ fn qx_ivals
         mov     x25, #0
 1:      cmp     x24, x21
         b.hs    2f
-        ldr     x9, [x19, #EX_b]
-        ldr     x0, [x9, x24, lsl #3]
         add     x26, x23, x25, lsl #5
-        mov     x1, x26
-        bl      ex_eval
+        mov     x0, x19
+        mov     x1, x24
+        mov     x2, x26
+        bl      qs_inval
         add     x24, x24, #1
         ldr     x9, [x26, #SV_type]
         cbz     x9, 1b                  // NULL equals nothing
