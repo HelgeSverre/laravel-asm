@@ -85,6 +85,7 @@ tk:             .skip TKF_SIZE
 tk_saved:       .skip TKF_SIZE
 px_src:         .skip 8
 px_send:        .skip 8
+        .global px_nparam
 px_nparam:      .skip 8
         .global px_lenient
 px_lenient:     .skip 8
@@ -537,6 +538,7 @@ fn px_begin
         str     x0, [x9, #TKF_pos]
         la      x9, px_nparam
         str     xzr, [x9]
+        bl      px_with_reset
         bl      px_next
         restore x19, x20
         ret_fn
@@ -1397,7 +1399,7 @@ fn px_in
         mov     x23, #0                 // capacity
         acceptop OP_RP
         cbnz    x0, 3f
-        kw      "SELECT"
+        bl      px_kw_select
         cbz     x0, 1f
         mov     x0, x19                 // IN (SELECT ...): Grammar.s
         mov     x1, x20
@@ -1576,7 +1578,7 @@ fn px_primary
         b       .Lpr_done
 .Lpr_group:
         bl      px_next
-        kw      "SELECT"
+        bl      px_kw_select
         cbz     x0, 1f
         bl      px_subquery             // (SELECT ...): Grammar.s
         b       .Lpr_done
@@ -1630,7 +1632,10 @@ fn px_statement
         mov     x0, #ST_SIZE
         bl      px_alloc
         mov     x19, x0
-        accept  "SELECT"
+        accept  "WITH"                  // Grammar.s
+        cbz     x0, 0f
+        bl      px_with_statement
+0:      accept  "SELECT"
         cbz     x0, 1f
         mov     x0, x19
         bl      px_select

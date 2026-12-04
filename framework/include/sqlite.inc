@@ -193,6 +193,8 @@
         .set ST_complex, 328            // needs the general executor (set by the parser)
         .set ST_outer, 336              // a compound: its first SELECT; the statement itself
                                         // holds only ORDER BY and LIMIT (Compound.s)
+        .set ST_cte, 344                // a WITH table's SELECT, parsed again where it is used:
+                                        // the table (Grammar.s), whose column names it takes
         .set ST_SIZE, 768
         .set CP_UNION, 1
         .set CP_ALL, 2                  // UNION ALL

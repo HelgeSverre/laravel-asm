@@ -51,6 +51,20 @@
         .set OP_LSHIFT, 0x105
         .set OP_RSHIFT, 0x106
 
+        // A WITH table: its body is parsed again wherever the name is used in FROM
+        .set CT_prev, 0                 // the one in scope before it, or 0
+        .set CT_name, 8
+        .set CT_nlen, 16
+        .set CT_cols, 24                // (name, length) pairs given after its name, or 0
+        .set CT_ncols, 32
+        .set CT_tk, 40                  // the tokenizer at its body's first token
+        .set CT_nparam, 48              // and px_nparam there
+        .set CT_scope, 56               // the tables its body sees: every one of its WITH's
+        .set CT_busy, 64                // 1 while its body is parsed again: a use now is circular
+        .set CT_rec, 72                 // 1 if its WITH is RECURSIVE
+        .set CT_SIZE, 80
+        .set TKF_SIZE, 64
+
         .macro  kw text
         lit     x0, x1, "\text"
         bl      px_kw
@@ -85,6 +99,8 @@
         .balign 8
 px_ncplx:       .skip 8                 // things parsed that need the general executor
 px_ncount:      .skip 8                 // count(*) and count() parsed
+px_cte:         .skip 8                 // the WITH tables in scope: the latest (CT_*), or 0
+px_cte_chk:     .skip 8                 // > 0 while a body is checked: no WITH table is used
 
         .text
 
@@ -616,7 +632,12 @@ fn px_select_end
 // px_subselect() -> x0 = a SELECT, parsed from the current token
 fn px_subselect
         save    x19, x20
-        expect  "SELECT"
+        la      x9, px_cte              // its WITH tables are its own
+        ldr     x20, [x9]
+        accept  "WITH"
+        cbz     x0, 1f
+        bl      px_with
+1:      expect  "SELECT"
         mov     x0, #ST_SIZE
         bl      px_alloc
         mov     x19, x0
@@ -624,9 +645,284 @@ fn px_subselect
         mov     x9, #1                  // a subquery always runs in the general executor
         str     x9, [x19, #ST_complex]
         bl      px_cplx_note
+        la      x9, px_cte
+        str     x20, [x9]
         mov     x0, x19
         restore x19, x20
         ret_fn
+
+// ---------------------------------------------------------------------------------------------
+// WITH
+// ---------------------------------------------------------------------------------------------
+
+// px_with_reset(): px_begin, before a statement: no WITH tables
+fn px_with_reset
+        la      x9, px_cte
+        str     xzr, [x9]
+        la      x9, px_cte_chk
+        str     xzr, [x9]
+        ret_fn
+
+// px_kw_select() -> x0 = 1 if a SELECT starts at the current token: SELECT or WITH
+fn px_kw_select
+        kw      "SELECT"
+        cbnz    x0, 9f
+        kw      "WITH"
+9:      ret_fn
+
+// px_with_statement(): a statement's WITH, after the keyword. SELECT, INSERT, UPDATE or DELETE
+// must follow.
+fn px_with_statement
+        bl      px_with
+        kw      "CREATE"
+        cbnz    x0, 1f
+        kw      "DROP"
+        cbnz    x0, 1f
+        ret_fn
+1:      bl      px_syntax
+
+// px_with(): [RECURSIVE] name [(column, ...)] AS [[NOT] MATERIALIZED] (SELECT ...), ... after
+// WITH. Each body is parsed once here, to check it and count its parameters, without using any
+// WITH table. As in sqlite3, a body may use any table of its WITH, before it or after, and an
+// error waits until a table is used: one whose body comes back to it is recursive, which this
+// driver does not run, or circular without RECURSIVE.
+fn px_with
+        save    x19, x20
+        save    x21, x22
+        save    x23, x24
+        accept  "RECURSIVE"
+        mov     x22, x0
+        la      x9, px_cte              // the scope around this WITH
+        ldr     x23, [x9]
+1:      mov     x0, #CT_SIZE
+        bl      px_alloc
+        mov     x19, x0
+        bl      px_name
+        stp     x0, x1, [x19, #CT_name]
+        str     x22, [x19, #CT_rec]
+        la      x9, px_cte              // a name used twice in this WITH
+        ldr     x20, [x9]
+2:      cmp     x20, x23
+        b.eq    3f
+        ldp     x0, x1, [x20, #CT_name]
+        ldp     x2, x3, [x19, #CT_name]
+        bl      memieq
+        cbnz    x0, .Lpw_dup
+        ldr     x20, [x20, #CT_prev]
+        b       2b
+3:      isop    OP_LP
+        cbz     x0, 4f
+        add     x0, x19, #CT_cols
+        add     x1, x19, #CT_ncols
+        bl      px_names
+4:      expect  "AS"
+        accept  "NOT"
+        cbz     x0, 5f
+        expect  "MATERIALIZED"
+        b       6f
+5:      accept  "MATERIALIZED"
+6:      expectop OP_LP
+        mov     x0, #TKF_SIZE
+        bl      px_alloc
+        str     x0, [x19, #CT_tk]
+        la      x1, tk
+        mov     x2, #TKF_SIZE
+        bl      memcpy
+        la      x9, px_nparam
+        ldr     x9, [x9]
+        str     x9, [x19, #CT_nparam]
+        la      x9, px_cte_chk
+        ldr     x10, [x9]
+        add     x10, x10, #1
+        str     x10, [x9]
+        bl      px_subselect
+        la      x9, px_cte_chk
+        ldr     x10, [x9]
+        sub     x10, x10, #1
+        str     x10, [x9]
+        expectop OP_RP
+        la      x9, px_cte
+        ldr     x10, [x9]
+        str     x10, [x19, #CT_prev]
+        str     x19, [x9]
+        str     x19, [x19, #CT_scope]
+        acceptop OP_COMMA
+        cbnz    x0, 1b
+        la      x9, px_cte              // each sees them all
+        ldr     x10, [x9]
+        mov     x11, x10
+7:      cmp     x11, x23
+        b.eq    8f
+        str     x10, [x11, #CT_scope]
+        ldr     x11, [x11, #CT_prev]
+        b       7b
+8:      restore x23, x24
+        restore x21, x22
+        restore x19, x20
+        ret_fn
+.Lpw_dup:
+        lit     x0, x1, "duplicate WITH table name: "
+        ldp     x2, x3, [x19, #CT_name]
+        bl      px_fail_name
+
+// px_cte_find(x0 name, x1 len) -> x0 = the WITH table in scope with the name, or 0
+fn px_cte_find
+        save    x19, x20
+        save    x21, x22
+        mov     x19, x0
+        mov     x20, x1
+        la      x9, px_cte
+        ldr     x21, [x9]
+1:      cbz     x21, 2f
+        ldp     x0, x1, [x21, #CT_name]
+        mov     x2, x19
+        mov     x3, x20
+        bl      memieq
+        cbnz    x0, 3f
+        ldr     x21, [x21, #CT_prev]
+        b       1b
+3:      ldr     x9, [x21, #CT_busy]     // its body is what uses it
+        cbz     x9, 8f
+        ldr     x9, [x21, #CT_rec]
+        cbnz    x9, .Lcf_rec
+        lit     x0, x1, "circular reference: "
+        mov     x2, x19
+        mov     x3, x20
+        bl      px_fail_name
+2:
+8:      mov     x0, x21
+        restore x21, x22
+        restore x19, x20
+        ret_fn
+.Lcf_rec:
+        lit     x0, x1, "this driver does not run recursive WITH queries"
+        mov     x2, #0
+        mov     x3, #0
+        mov     x4, #0
+        mov     x5, #0
+        bl      ex_refuse3
+
+// px_cte_at() -> x0 = 1 if the current token names a WITH table in scope, and one is not
+// being checked
+fn px_cte_at
+        la      x9, px_cte_chk
+        ldr     x9, [x9]
+        cbnz    x9, 9f
+        bl      px_isname
+        cbz     x0, 9f
+        la      x9, tk
+        ldp     x0, x1, [x9, #TKF_sptr]
+        bl      px_cte_find
+        cmp     x0, #0
+        cset    x0, ne
+        ret_fn
+9:      mov     x0, #0
+        ret_fn
+
+// px_cte_use(x0 name, x1 len) -> x0 = the WITH table's SELECT, parsed again from its body with
+// the scope and parameter numbers it had there, or 0 when no WITH table has the name
+fn px_cte_use
+        save    x19, x20
+        save    x21, x22
+        sub     sp, sp, #TKF_SIZE
+        la      x9, px_cte_chk          // a body being checked uses none
+        ldr     x9, [x9]
+        mov     x10, x0
+        mov     x0, #0
+        cbnz    x9, 9f
+        mov     x0, x10
+        bl      px_cte_find
+        cbz     x0, 9f
+        mov     x19, x0
+        mov     x0, sp                  // the tokenizer, back here afterwards
+        la      x1, tk
+        mov     x2, #TKF_SIZE
+        bl      memcpy
+        la      x9, px_nparam
+        ldr     x20, [x9]
+        ldr     x10, [x19, #CT_nparam]
+        str     x10, [x9]
+        la      x9, px_cte
+        ldr     x21, [x9]
+        ldr     x10, [x19, #CT_scope]
+        str     x10, [x9]
+        la      x0, tk
+        ldr     x1, [x19, #CT_tk]
+        mov     x2, #TKF_SIZE
+        bl      memcpy
+        mov     x9, #1
+        str     x9, [x19, #CT_busy]
+        bl      px_subselect
+        str     xzr, [x19, #CT_busy]
+        mov     x22, x0
+        str     x19, [x22, #ST_cte]
+        la      x0, tk
+        mov     x1, sp
+        mov     x2, #TKF_SIZE
+        bl      memcpy
+        la      x9, px_nparam
+        str     x20, [x9]
+        la      x9, px_cte
+        str     x21, [x9]
+        mov     x0, x22
+9:      add     sp, sp, #TKF_SIZE
+        restore x21, x22
+        restore x19, x20
+        ret_fn
+
+// px_cte_columns(x0 SELECT): once a WITH table's SELECT is resolved where it is used, the column
+// names given after the table's name replace its own
+fn px_cte_columns
+        save    x19, x20
+        save    x21, x22
+        mov     x19, x0
+        ldr     x20, [x19, #ST_cte]
+        cbz     x20, 9f
+        ldr     x21, [x20, #CT_ncols]
+        cbz     x21, 9f
+        ldr     x9, [x19, #ST_ncol]
+        cmp     x9, x21
+        b.ne    .Lpc_count
+        mov     x22, #0
+1:      cmp     x22, x21
+        b.hs    9f
+        ldr     x9, [x20, #CT_cols]
+        add     x9, x9, x22, lsl #4
+        ldp     x10, x11, [x9]
+        ldr     x9, [x19, #ST_cols]
+        mov     x12, #RC_SIZE
+        madd    x9, x22, x12, x9
+        stp     x10, x11, [x9, #RC_name]
+        mov     x10, #1
+        str     x10, [x9, #RC_alias]
+        add     x22, x22, #1
+        b       1b
+9:      restore x21, x22
+        restore x19, x20
+        ret_fn
+.Lpc_count:     // "table x has 1 values for 2 columns"
+        bl      px_err_start
+        lit     x1, x2, "table "
+        bl      sq_append
+        ldp     x1, x2, [x20, #CT_name]
+        bl      sq_append
+        lit     x1, x2, " has "
+        bl      sq_append
+        mov     x22, x0
+        ldr     x0, [x19, #ST_ncol]
+        mov     x1, x22
+        bl      u64_to_dec
+        add     x0, x22, x0
+        lit     x1, x2, " values for "
+        bl      sq_append
+        mov     x22, x0
+        mov     x0, x21
+        mov     x1, x22
+        bl      u64_to_dec
+        add     x0, x22, x0
+        lit     x1, x2, " columns"
+        bl      sq_append
+        bl      px_err_end
 
 // px_select(x0 stmt): a SELECT, after the keyword, or a compound: SELECT ... (UNION [ALL] |
 // INTERSECT | EXCEPT) SELECT ... [ORDER BY ...] [LIMIT ...]. The statement becomes the compound
@@ -854,7 +1150,12 @@ fn px_from_item
 1:      bl      px_name
         stp     x0, x1, [x19, #FI_name]
         acceptop OP_DOT                 // main.t
-        cbz     x0, 2f
+        cbnz    x0, 10f
+        ldp     x0, x1, [x19, #FI_name] // a WITH table: its SELECT, under its name
+        bl      px_cte_use
+        str     x0, [x19, #FI_sub]
+        b       2f
+10:
         ldp     x0, x1, [x19, #FI_name]
         lit     x2, x3, "main"
         bl      memieq
@@ -922,6 +1223,8 @@ fn px_from
         save    x23, x24
         mov     x19, x0
         isop    OP_LP
+        cbnz    x0, 1f
+        bl      px_cte_at               // a WITH table is a subquery too
         cbnz    x0, 1f
         mov     x0, x19                 // a table
         bl      px_table

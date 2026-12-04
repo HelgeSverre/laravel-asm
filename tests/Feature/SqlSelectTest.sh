@@ -703,6 +703,8 @@ update t set a = (select max(v) from m union all select 0 order by 1 desc limit 
 delete from t where exists (select 1 from m where m.id = t.id union all select 1 from m where m.k = t.b) ;; select * from t
 update t set a = (select count(*) from (select id from t t2 where t2.id < t.id union all select id from m where m.id < t.id)) ;; select * from t
 delete from posts where user_id in (select id from users where id < 5 union select user_id from posts where score = 6) ;; select count(*), sum(id) from posts
+with x as (select id from m) delete from t where id in (select id from x) ;; select * from t
+with x(i) as (select 2) update t set a = 99 where id in (select i from x) ;; select * from t
 SQL
 }
 
@@ -774,4 +776,50 @@ select 1 union select 2 order by 1 collate foo
 select (select 1, 2 union select 3, 4)
 select * from t where id = (select 1, 2 union select 3, 4)
 SQL
+}
+
+test_sql_select_with_tables_give_what_sqlite_gives() {
+    qs_fixture_joins
+    qs_same <<'SQL'
+with x as (select 1 a) select * from x
+with x(c) as (select 1 a) select c, x.c from x
+with x as (select 1 a), y as (select a + 1 b from x) select * from x, y
+with y as (select a + 1 b from x), x as (select 1 a) select * from y
+with t as (select 5 a) select * from t
+with X as (select 1 a) select * from x
+with x as materialized (select 1 a), y as not materialized (select 2 b) select * from x, y
+with x as (select 1 a) select * from (with y as (select a + 1 b from x) select b from y)
+with x as (select 1 a) select * from x where a = (with x as (select 2 a) select a from x)
+with x as (select 1 a), y as (select * from z), z as (select * from y) select * from x
+with u as (select * from users where id < 4) select u.name, count(p.id) from u left join posts p on p.user_id = u.id group by u.id order by u.id
+with u as (select id from users where id < 4) select * from posts where user_id in (select id from u) order by id limit 5
+with u as (select id from users where id < 4) select * from u union select id from users where id > 38 order by 1
+with a as (select id, name from users), b as (select a.id, p.title from a join posts p on p.user_id = a.id) select count(*) from b
+with a as (select 1 x union all select 2) select * from a a1 join a a2 on a1.x < a2.x
+with x(p, q) as (select a, b from t) select q from x where p is null
+select (with q as (select 7 v) select v from q)
+select * from t where id in (with q as (select 2 v union select 3) select v from q)
+select 1 where exists (with q as (select 1 v) select v from q where v = 1)
+SQL
+}
+
+test_sql_select_with_errors_match_sqlite() {
+    qs_fixture_joins
+    qs_same <<'SQL'
+with x(a, b) as (select 1) select * from x
+with x(a) as (select 1, 2) select * from x
+with x as (select 1), x as (select 2) select * from x
+with x as (select * from x) select * from x
+with x as (select * from y), y as (select * from x) select * from x
+with x as (select * from y), y as (select * from x) select * from y
+with x(p, q) as (select a, b from t) select a from x
+with x as (select 1 a) create table z(a)
+SQL
+}
+
+test_sql_with_tables_take_bindings_and_refuse_recursion() {
+    qs_fixture_joins
+    assert_equals "1|1|2" "$(qs_rows 'with x as (select ? a) select x.a, y.a, ? from x, x y' 1 2)"
+    assert_equals "3" "$(qs_rows 'with x as (select id from t where a = ?) select * from x where id > ?' 10 1)"
+    assert_contains "$(qs_rows 'with recursive x(i) as (select 1 union all select i + 1 from x where i < 3) select * from x')" "this driver does not run recursive WITH queries"
 }

@@ -1312,6 +1312,8 @@ fn qx_from_sub
         ldr     x1, [x19, #QX_up]
         bl      qx_resolve_select
         mov     x21, x0
+        ldr     x0, [x20, #FI_sub]      // a WITH table's column names (Grammar.s)
+        bl      px_cte_columns
         ldr     x9, [x20, #FI_sub]
         ldr     x9, [x9, #ST_ncol]
         str     x9, [x20, #FI_ncols]

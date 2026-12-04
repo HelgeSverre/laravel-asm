@@ -701,6 +701,8 @@ Rows inserted by another client appear in `User::all()` and `User::find()`. Colu
 
 A `FROM` item is a table or a `(SELECT ...)`, either with an optional alias. Items are joined by a comma, `[INNER] JOIN`, `LEFT [OUTER] JOIN` or `CROSS JOIN`, any of them `NATURAL`, with `ON expr` or `USING (column, ...)`. In a compound `SELECT`, the `ORDER BY` and `LIMIT` after the last `SELECT` apply to the whole result, and its `ORDER BY` names result columns: by number, by alias, or by the column a result column is.
 
+A `SELECT`, `UPDATE` or `DELETE`, and any subquery, may begin with `WITH [RECURSIVE] name [(column, ...)] AS [[NOT] MATERIALIZED] (SELECT ...), ...`. Each such table can be used in `FROM`, by the statement and by the other tables of its `WITH`, as a `(SELECT ...)` there would be.
+
 Column constraints are `PRIMARY KEY [ASC|DESC] [AUTOINCREMENT]`, `NOT NULL`, `UNIQUE`, and `DEFAULT` with a literal, `CURRENT_TIMESTAMP`, `CURRENT_DATE` or `CURRENT_TIME`. Table constraints are `PRIMARY KEY (...)` and `UNIQUE (...)`. A column's declared type gives it an affinity by SQLite's rules. Names may be bare or quoted with `"`, `` ` `` or `[]`, and a table may be written as `main.table`.
 
 Expressions are made of:
@@ -746,7 +748,7 @@ Every other `SELECT` goes to the general executor: joins, aggregates, `GROUP BY`
 - A term is tested as soon as every table it reads has a row. A `LEFT JOIN` item with no matching row gives a row of `NULL`s.
 - An `ORDER BY` that the chosen rowid or index order already satisfies needs no sort, and `LIMIT` then stops the scan early. Other sorts are done in memory with a stable merge sort.
 - Groups are found by hashing their `GROUP BY` values, and come out in the order of those values.
-- A subquery that reads no column of the query around it runs once per statement. A correlated one runs for each outer row, with that row's values as constants, so the `exists` of Laravel's `whereHas()` and the count of `withCount()` are an index seek per outer row. The values of `IN (SELECT ...)` are sorted once, and can drive rowid and index seeks the way an `IN` list does. A subquery in `FROM` is computed once and then read like a table; it is not merged into the outer query, as SQLite's query flattener would merge it.
+- A subquery that reads no column of the query around it runs once per statement. A correlated one runs for each outer row, with that row's values as constants, so the `exists` of Laravel's `whereHas()` and the count of `withCount()` are an index seek per outer row. The values of `IN (SELECT ...)` are sorted once, and can drive rowid and index seeks the way an `IN` list does. A subquery in `FROM`, or a `WITH` table, is computed once where it is used and then read like a table; it is not merged into the outer query, as SQLite's query flattener would merge it.
 - A compound of `UNION ALL` alone, without `ORDER BY`, passes its rows straight through. Any other compound gathers its rows first: `UNION`, `INTERSECT` and `EXCEPT` sort them by every column and drop duplicates, as SQLite's temporary indexes do.
 
 #### Indexes
@@ -785,7 +787,7 @@ Each worker keeps the database file open between transactions, and keeps the pag
 
 #### Limitations
 
-- The SQL is the subset described above. `WITH`, `VALUES` as a query, `RIGHT` and `FULL` joins, window functions, `FILTER`, row values, `GLOB`, `REGEXP`, `IS DISTINCT FROM`, `INDEXED BY`, the functions not listed above (such as `printf`, `format` and the JSON functions), collations other than `BINARY`, `NOCASE` and `RTRIM`, `ALTER TABLE`, views, triggers, upserts, `RETURNING`, `PRAGMA` and `BEGIN`/`COMMIT` are refused, with SQLite's error where it has one, such as `near "with": syntax error` or `no such function: printf`, and otherwise with a message that names what this driver does not do.
+- The SQL is the subset described above. A `WITH` table whose `SELECT` uses itself, `VALUES` as a query, `RIGHT` and `FULL` joins, window functions, `FILTER`, row values, `GLOB`, `REGEXP`, `IS DISTINCT FROM`, `INDEXED BY`, the functions not listed above (such as `printf`, `format` and the JSON functions), collations other than `BINARY`, `NOCASE` and `RTRIM`, `ALTER TABLE`, views, triggers, upserts, `RETURNING`, `PRAGMA` and `BEGIN`/`COMMIT` are refused, with SQLite's error where it has one, such as `near "values": syntax error` or `no such function: printf`, and otherwise with a message that names what this driver does not do.
 - Where SQLite would merge a subquery in `FROM` into the outer query, build an automatic index for a join, or infer `a.x = c.x` from `a.x = b.x AND b.x = c.x`, the general executor does not, and rows whose order the statement leaves open may then come out in another order than SQLite's. Indexes are read forwards only, so `ORDER BY ... DESC` is a sort in memory.
 - In assembly, the query builder is the set of calls in the first table. `where()` compares one string field for equality, and there is no general chain of `where`, `orderBy` and `limit` calls. `db:query` accepts the whole subset.
 - `save()` writes every field and `updated_at`, rather than only the attributes that changed.
@@ -818,7 +820,7 @@ This runs the whole suite against SQLite. The three tests that edit `users.db` b
 
 `tests/Feature/SqlTest.sh` sends the same statements to `db:query` and to `sqlite3` on one database file and requires the same rows. The statements cover `WHERE` combinations, comparisons across types, `IN`, `LIKE` and `ESCAPE`, `IS NULL`, `BETWEEN`, `ORDER BY` on several columns in both directions, `LIMIT` and `OFFSET`, `count(*)`, bindings, and the error messages. The file also writes through indexes from both the application and `sqlite3`, compares the rows an index finds with those of a full scan (`INDEXED BY` against `NOT INDEXED`), and checks with `EXPLAIN QUERY PLAN` that `sqlite3` uses the indexes the application maintains. It covers unique indexes, overflow pages, tables whose columns are in another order, and the statement cache across a schema change.
 
-`tests/Feature/SqlSelectTest.sh` does the same for the general executor: expressions and their types, the functions, collations, dates and times, aggregates, `GROUP BY`, `HAVING` and `DISTINCT`, joins of each kind in the row order `sqlite3` gives, plans that seek by rowid or index for `IN` and ranges and skip the sort, subqueries of each kind, also inside `UPDATE` and `DELETE`, compound `SELECT`s, and the error messages for all of these.
+`tests/Feature/SqlSelectTest.sh` does the same for the general executor: expressions and their types, the functions, collations, dates and times, aggregates, `GROUP BY`, `HAVING` and `DISTINCT`, joins of each kind in the row order `sqlite3` gives, plans that seek by rowid or index for `IN` and ranges and skip the sort, subqueries of each kind, also inside `UPDATE` and `DELETE`, compound `SELECT`s, `WITH`, and the error messages for all of these.
 
 `tests/Feature/SqliteTest.sh` covers the file format: 20,000 inserts to a b-tree three levels deep, deletes spread across thousands of pages, a 512-byte-page database grown four levels deep and emptied again, `sqlite3` and the application writing at the same time, a `sqlite3` write between two requests to the same worker, a database file deleted or replaced under a running worker, and hot journals left by a killed `sqlite3` and by a killed application.
 
@@ -833,7 +835,7 @@ The driver lives in `framework/src/Database/SQLite/`:
 | `Index.s`      | Index b-trees and the index record format                                        |
 | `Value.s`      | Values, the record format, affinity and comparison                               |
 | `Parser.s`     | The tokenizer and the parser                                                     |
-| `Grammar.s`    | The parser's operators, function calls, `CASE`, `CAST`, `FROM` items, `GROUP BY` and compound `SELECT`s |
+| `Grammar.s`    | The parser's operators, function calls, `CASE`, `CAST`, `FROM` items, `GROUP BY`, compound `SELECT`s and `WITH` |
 | `Schema.s`     | Tables and indexes read from `sqlite_schema`, and overflow payloads              |
 | `Exec.s`       | Name resolution, the first executor and its planner, and the statement cache     |
 | `Func.s`       | Arithmetic, collations and the scalar functions                                  |
