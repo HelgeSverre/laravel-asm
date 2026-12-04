@@ -548,7 +548,7 @@ leaf ct_equals
         command "hash:check", HashCheckCommand_handle, "Check a value against a bcrypt hash (Hash::check)"
 
 // hash:make <value>: prints the hash
-fn HashMakeCommand_handle
+controller HashMakeCommand_handle
         mov     x0, #2
         bl      argument
         cbnz    x0, 1f
@@ -563,7 +563,7 @@ fn HashMakeCommand_handle
         ret_fn
 
 // hash:check <value> <hash>: prints true or false; the exit code is 0 for true
-fn HashCheckCommand_handle
+controller HashCheckCommand_handle
         save    x19, x20
         mov     x0, #3
         bl      argument

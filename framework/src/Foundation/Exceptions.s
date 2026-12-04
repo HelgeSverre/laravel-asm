@@ -6,6 +6,9 @@
 //                                 instruction: the status code is in the machine code.
 //   dd()        ->  brk #0xdd ->  SIGTRAP. Dumps the register file and walks the frame chain.
 //   a bad load  ->  SIGSEGV   ->  500, with the faulting address.
+//   a br that lands on anything but a landing pad, with BTI enforced -> SIGILL -> 403. The
+//                                 router enters controllers that way (Kernel.s): a route that
+//                                 leads anywhere but a controller is forbidden by the CPU.
 //
 // In a request, the handler renders the error page and lands back in kernel_handle by
 // resetting sp to abort_sp: a longjmp, without the jmp_buf. Code that wants to survive a throw
@@ -27,6 +30,7 @@
         .set KIND_DD, 2
         .set KIND_ILL, 3
         .set KIND_SEGV, 4
+        .set KIND_BTI, 5
 
         .bss
         .balign 8
@@ -146,9 +150,18 @@ fn exception_handler
         mov     x25, #KIND_ILL
         ldr     w9, [x23]               // the faulting instruction
         lsr     w10, w9, #16
-        cbnz    w10, 3f                 // udf #imm16 is 0x0000xxxx
+        cbnz    w10, 2f                 // udf #imm16 is 0x0000xxxx
         and     w24, w9, #0xffff
         mov     x25, #KIND_UDF
+        b       3f
+2:      ldr     x9, [x21, #UC_PSTATE]   // PSTATE.BTYPE as the exception found it: not 0 means an
+        ubfx    x9, x9, #10, #2         // indirect branch had just landed here, on an instruction
+        cbz     x9, 3f                  // that is not a landing pad. A Branch Target exception.
+        mov     x24, #403
+        mov     x25, #KIND_BTI
+        lit     x0, x1, "This action is unauthorized."
+        la      x9, abort_message
+        stp     x0, x1, [x9]
 3:      la      x9, exc_status
         str     x24, [x9]
         la      x9, exc_kind
@@ -332,8 +345,12 @@ fn render_summary_text
         out     "brk #0xdd"
         b       4f
 2:      cmp     x19, #KIND_ILL
-        b.ne    3f
+        b.ne    21f
         out     "undefined instruction"
+        b       4f
+21:     cmp     x19, #KIND_BTI
+        b.ne    3f
+        out     "branch target exception"
         b       4f
 3:      out     "data abort on "
         la      x9, exc_addr

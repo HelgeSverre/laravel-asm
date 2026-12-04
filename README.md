@@ -77,6 +77,7 @@ We agree, so we removed the language. Laravel for AArch64 is a static Linux ELF 
 - **A regular instruction set.** Every instruction is 32 bits wide and there are thirty-one general-purpose registers, so the source stays readable and can be checked mechanically: `armtisan lint` verifies every instruction in the binary.
 - **Ten callee-saved registers.** x19 through x28 survive every call, so a controller can keep its working state in registers for the whole request.
 - **Pointer authentication.** Every function signs its return address with `paciasp` and checks it with `autiasp`. On Graviton3 and newer that protects every return; on CPUs without the feature the instructions are NOPs.
+- **Branch Target Identification.** A route can only lead to a controller. Controllers start with `bti j`, the router enters them with a `br`, and on Graviton4 a `br` to anything else faults in the CPU and renders as a `403`.
 
 |                    | PHP                   | Rust                     | AArch64                                    |
 | ------------------ | --------------------- | ------------------------ | ------------------------------------------ |
@@ -100,6 +101,7 @@ We agree, so we removed the language. Laravel for AArch64 is a static Linux ELF 
 | Database               | Fixed-width record files, built in                                                                |
 | Operating system       | The binary runs on Linux only. It speaks raw syscalls and nothing else                           |
 | Pointer authentication | Optional. Enforced on Graviton3 and newer; a NOP in the Linux VMs of OrbStack and Docker Desktop on Apple silicon |
+| Branch Target Identification | Optional. Enforced on Graviton4; a NOP in the Linux VMs on Apple silicon and on GitHub's arm64 runners |
 
 You need no PHP, no Composer, no Node and no compiler on your machine. The `armtisan` script runs everything inside a small Alpine `linux/arm64` image that it builds on first use.
 
@@ -241,23 +243,31 @@ So `get "/users", ...` in `routes/api.s` answers `/api/users`, without sessions 
 ```
 
 ```
-  GET|HEAD   / ................................................... welcome › WelcomeController@index
-  GET|HEAD   api/users ................................. api.users.index › Api\UserController@index
-  POST       api/users ................................. api.users.store › Api\UserController@store
-  GET|HEAD   api/users/{user} ............................ api.users.show › Api\UserController@show
-  DELETE     api/users/{user} ...................... api.users.destroy › Api\UserController@destroy
-  GET|HEAD   dd ............................................................ dd › DebugController@dd
-  GET|HEAD   up ....................................................... health › HealthController@up
-  GET|HEAD   users ............................................. users.index › UserController@index
-  POST       users ............................................. users.store › UserController@store
-  GET|HEAD   users/create .................................... users.create › UserController@create
-  GET|HEAD   users/{user} ....................................... users.show › UserController@show
-  DELETE     users/{user} ................................. users.destroy › UserController@destroy
-
-                                                                                 Showing [12] routes
+  GET|HEAD   / ............................................ welcome › WelcomeController@index  bti j
+  GET|HEAD   api/directory .............. api.directory.index › Api\DirectoryController@index  bti j
+  POST       api/directory/swap-emails . api.directory.swap › Api\DirectoryController@swapEmails  bti j
+  GET|HEAD   api/users ........................... api.users.index › Api\UserController@index  bti j
+  POST       api/users ........................... api.users.store › Api\UserController@store  bti j
+  GET|HEAD   api/users/{user} ...................... api.users.show › Api\UserController@show  bti j
+  DELETE     api/users/{user} ................ api.users.destroy › Api\UserController@destroy  bti j
+  GET|HEAD   bti ......................................... bti › DebugController@unguarded  no bti j
+  GET|HEAD   dashboard ................................ dashboard › DashboardController@index  bti j
+  GET|HEAD   dd ..................................................... dd › DebugController@dd  bti j
+  GET|HEAD   login ....................... login › Auth\AuthenticatedSessionController@create  bti j
+  POST       login ................................ Auth\AuthenticatedSessionController@store  bti j
+  POST       logout .................... logout › Auth\AuthenticatedSessionController@destroy  bti j
+  GET|HEAD   register ....................... register › Auth\RegisteredUserController@create  bti j
+  POST       register ................................... Auth\RegisteredUserController@store  bti j
+  GET|HEAD   up ................................................ health › HealthController@up  bti j
+  GET|HEAD   users ....................................... users.index › UserController@index  bti j
+  POST       users ....................................... users.store › UserController@store  bti j
+  GET|HEAD   users/create .............................. users.create › UserController@create  bti j
+  GET|HEAD   users/{user} .................................. users.show › UserController@show  bti j
+  DELETE     users/{user} ............................ users.destroy › UserController@destroy  bti j
+                                                                                 Showing [21] routes
 ```
 
-Controllers are named `Namespace_Controller_action`, and `route:list` prints them back the way you're used to.
+Controllers are named `Namespace_Controller_action`, and `route:list` prints them back the way you're used to. The last column says whether the action starts with `bti j`, the one instruction the router may land on (see [Route Guards](#route-guards)).
 
 ### Middleware
 
@@ -340,6 +350,22 @@ controller UserController_store
         restore x19, x20
         ret_fn
 ```
+
+#### Route Guards
+
+`controller` starts the function with `bti j`, where `fn` starts it with `paciasp`. The router enters a controller with a `br` rather than a `blr`, and on a CPU with Branch Target Identification a `br` may only land on `bti j`. A route that points at anything else, such as a helper or a model function, is stopped by the CPU before the function's first instruction runs, and renders as a `403`:
+
+```asm
+// routes/web.s
+        get     "/bti",             DebugController_unguarded, bti
+
+// app/Http/Controllers/DebugController.s
+fn DebugController_unguarded
+```
+
+On Graviton4, [/bti](http://localhost:8000/bti) is `403 This action is unauthorized.`, and in debug mode the page names the function: `branch target exception at DebugController_unguarded`. Where the CPU has no BTI, as in the Linux VMs on Apple silicon, the handler runs and says so. `./armtisan about` tells you which applies, `route:list` marks the route `no bti j`, and `armtisan lint` fails on any other route or command that doesn't lead to a `bti j`.
+
+The binary asks for this in its ELF property note, which every object file carries through `framework/include/bti.inc`. Linux then maps the code with `PROT_BTI`, and the CPU makes the check as it takes the branch: no code runs to enforce it.
 
 ### Requests
 
@@ -505,6 +531,7 @@ On web routes it becomes `back()->withErrors()->withInput()`: a redirect to the 
 | --------------------------- | ------------------------------------------------------------------------------------ |
 | `GET /missing`              | `404` Data Abort, translation fault, level 3 (EC 0x24)                                |
 | `PUT /`                     | `405` Undefined Instruction (EC 0x00)                                                 |
+| Route to a non-controller   | `403` Branch Target exception (EC 0x0D), from a real one where the CPU has BTI        |
 | Forget `@csrf`              | `419` Pointer Authentication failure: the CSRF token did not authenticate (EC 0x1C)   |
 | Leave the name empty        | `422` SP Alignment fault (EC 0x26)                                                    |
 | Dereference `NULL`          | `500` SError interrupt (EC 0x2F), from a real `SIGSEGV`                               |
@@ -1410,20 +1437,20 @@ On Graviton4, with the flat-file driver and one CPU, `POST /api/users`, which cr
 | `./armtisan benchmark`                                     | Benchmark against Laravel Rust, Go and PHP (see [Performance](#performance)) |
 | `./armtisan shell`                                         | A shell in the dev container                                        |
 
-`armtisan lint` checks that no file touches `x18` (the platform register), that nothing uses the pointer authentication instructions that fault on CPUs without them, and that every instruction in the binary is exactly 32 bits wide.
+`armtisan lint` checks that no file touches `x18` (the platform register), that nothing uses the pointer authentication instructions that fault on CPUs without them, and that every instruction in the binary is exactly 32 bits wide. It also checks the binary's BTI property note, that every function starts with a landing pad (`paciasp`, `bti c` or `bti j`), and that every route and command leads to a `bti j`.
 
 `about` and `explain` are generated from Arm's machine-readable specification, the BSD-3-licensed AARCHMRS JSON, by `tools/gen-isa.mjs`.
 
 ### Writing Commands
 
-Commands register themselves with the `command` macro. Return the exit code in `x0`:
+Commands register themselves with the `command` macro, and a handler starts with `controller`, as an action does: the console enters it with a `br` (see [Route Guards](#route-guards)). Return the exit code in `x0`:
 
 ```asm
         .include "framework/include/laravel.inc"
 
         command "hello", HelloCommand_handle, "Say hello"
 
-fn HelloCommand_handle
+controller HelloCommand_handle
         out     "Hello from AArch64\n"
         mov     x0, #0
         ret_fn
@@ -1441,7 +1468,7 @@ fn HelloCommand_handle
 DB_CONNECTION=sqlite ./armtisan test     # everything, against SQLite
 ```
 
-GitHub Actions runs the build, the linter and the suite on every push and pull request, once per database driver, on native AArch64 runners ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)). Their CPUs (Neoverse N2 and V3) have pointer authentication, so every signed return in the suite is checked. The suite also passes on Graviton4 (EC2 c8g.4xlarge), with pointer authentication enforced. Branch Target Identification is not enforced yet: the binary does not carry the ELF property note that tells Linux to turn it on.
+GitHub Actions runs the build, the linter and the suite on every push and pull request, once per database driver, on native AArch64 runners ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)). Their CPUs (Neoverse N2 and V3) have pointer authentication, so every signed return in the suite is checked, but their VMs don't offer Branch Target Identification, so there `GET /bti` runs its handler. The suite also passes on Graviton4 (EC2 c8g.4xlarge), with both enforced: there `GET /bti` is the CPU's `403`.
 
 The suite in `tests/Feature/` is plain Bash. The runner creates a scratch storage directory, runs `migrate:fresh --seed`, boots the real binary with four workers and sends real HTTP requests with `curl`. Nothing is mocked. A test is a function whose name starts with `test_`:
 
@@ -1599,7 +1626,7 @@ Laravel for AArch64 is in **early development**.
 | Transactions, foreign keys, `ALTER TABLE`, upserts, the `DB` facade | ✅ Shipped |
 | Authentication                             | ✅ Shipped             |
 | Queues                                     | ✅ Shipped             |
-| Branch Target Identification route guards  | 🗓️ Planned             |
+| Branch Target Identification route guards  | ✅ Shipped             |
 | Laravel Cloud deployment                   | 💭 Under consideration |
 | x86-64 support                             | 🚫 Not planned         |
 
@@ -1624,7 +1651,7 @@ Be kind and respectful to everyone.
 
 ## Security Vulnerabilities
 
-If you discover a security vulnerability in Laravel for AArch64, please report it privately through [GitHub Security Advisories](../../security/advisories/new) rather than opening a public issue. Every function signs its return address with `paciasp`, which is enforced only on CPUs with pointer authentication, so please say which CPU you tested on.
+If you discover a security vulnerability in Laravel for AArch64, please report it privately through [GitHub Security Advisories](../../security/advisories/new) rather than opening a public issue. Every function signs its return address with `paciasp`, and every route and command leads to a `bti j`. Both are enforced only on CPUs with the features, so please say which CPU you tested on.
 
 ## License
 

@@ -75,8 +75,9 @@ fn main
         b       3b
 4:      bl      out_reset
         ldr     x9, [x21, #CMD_handler]
-        blr     x9
-        mov     x19, x0
+        adr     x30, 5f                 // a br, as the router enters a controller: the handler
+        br      x9                      // starts with bti j, which a blr cannot land on
+5:      mov     x19, x0
         mov     x0, #1
         bl      out_flush
         mov     x0, x19

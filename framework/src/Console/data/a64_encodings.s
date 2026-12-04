@@ -52,6 +52,8 @@
 // EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 // ---------------------------------------------------------------------------------------------
 
+        .include "framework/include/bti.inc"
+
         .set ENC_mask, 0
         .set ENC_value, 4
         .set ENC_name, 8

@@ -95,6 +95,8 @@ const asm = `// framework/src/Hashing/data/blowfish.s
 // against the values published with the cipher. 18 words of P-array, then four S-boxes of 256
 // words: the order the key schedule overwrites them in (Hashing/Bcrypt.s).
 
+        .include "framework/include/bti.inc"
+
         .section .rodata
         .balign 16
         .global blowfish_init

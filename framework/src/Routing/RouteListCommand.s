@@ -1,13 +1,17 @@
 // framework/src/Routing/RouteListCommand.s
 //
 // php artisan route:list. Reads the `routes` section the route macros filled at link time,
-// sorts by URI and prints Laravel's dotted layout.
+// sorts by URI and prints Laravel's dotted layout. After each action: the handler's first
+// instruction as the router's br sees it, `bti j` for a controller, and in red anything else,
+// which the CPU refuses to enter once BTI is enforced (Http/Kernel.s).
 
         .include "framework/include/laravel.inc"
 
         .set WIDTH, 100
         .set ROW_SIZE, 24               // route, uri, uri_len
         .set ROWS_MAX, 128
+        .set INSN_BTI_J, 0xd503249f
+        .set INSN_BTI_JC, 0xd50324df
 
         .bss
         .balign 8
@@ -98,7 +102,7 @@ fn out_action
         restore x19, x20
         ret_fn
 
-fn RouteListCommand_handle
+controller RouteListCommand_handle
         save    x19, x20
         save    x21, x22
         save    x23, x24
@@ -177,12 +181,22 @@ fn RouteListCommand_handle
         bl      out_spaces
         ldp     x0, x1, [x24, #8]
         bl      out_uri
+        ldr     x9, [x25, #RT_handler]  // x28: 1 if the handler is a landing pad for a br
+        ldr     w9, [x9]
+        ldr     w10, =INSN_BTI_J
+        ldr     w11, =INSN_BTI_JC
+        cmp     w9, w10
+        ccmp    w9, w11, #4, ne
+        cset    x28, eq
         ldr     x26, [x24, #16]         // used: 2 + 11 + uri + 1 + dots + 1 + name + 3 + action
-        ldr     x9, [x25, #RT_name_len]
+        ldr     x9, [x25, #RT_name_len] //       + 2 + "bti j" or "no bti j"
         add     x26, x26, x9
         ldr     x9, [x25, #RT_hname_len]
         add     x26, x26, x9
-        add     x26, x26, #(2 + 11 + 1 + 1 + 3)
+        add     x26, x26, #(2 + 11 + 1 + 1 + 3 + 2 + 8)
+        lsl     x9, x28, #1             // "bti j" is 3 shorter
+        add     x9, x9, x28
+        sub     x26, x26, x9
         ldr     x9, [x25, #RT_name_len]
         cbnz    x9, 70f
         sub     x26, x26, #3            // an unnamed route: the action alone, no " › "
@@ -204,8 +218,11 @@ fn RouteListCommand_handle
 73:     ldr     x0, [x25, #RT_hname]
         ldr     x1, [x25, #RT_hname_len]
         bl      out_action
-        mov     w0, #'\n'
-        bl      out_char
+        cbz     x28, 74f
+        out     "  \033[90mbti j\033[0m\n"
+        b       75f
+74:     out     "  \033[31mno bti j\033[0m\n"
+75:
         add     x23, x23, #1
         b       7b
 

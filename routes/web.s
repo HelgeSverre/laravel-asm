@@ -13,6 +13,7 @@
         get     "/users/{user}",    UserController_show,      users.show
         delete  "/users/{user}",    UserController_destroy,   users.destroy
         get     "/dd",              DebugController_dd,       dd
+        get     "/bti",             DebugController_unguarded, bti
 
 // routes/auth.php
         get     "/register",  Auth_RegisteredUserController_create,       register,  RedirectIfAuthenticated

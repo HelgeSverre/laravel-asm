@@ -302,7 +302,11 @@ fn about_security
         cbz     x9, 7f
         b       61f
 6:      tbz     x20, #HWCAP2_BTI, 7f
-61:     out     "available, not enforced (the binary has no BTI property note)"
+61:     bl      bti_enforced            // the CPU has it: did the kernel guard our pages?
+        cbz     x0, 62f
+        out     "enforced (a route can only lead to a bti j)"
+        b       8f
+62:     out     "available, not enforced (the kernel did not guard this binary's pages)"
         b       8f
 7:      out     "not available (security is a production feature)"
 8:      bl      detail_end
