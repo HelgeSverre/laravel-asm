@@ -101,7 +101,14 @@
         .set TB_next, 80
         .set TB_nuq, 88                 // UNIQUE and PRIMARY KEY constraints, for autoindexes
         .set TB_uq, 96                  // pointer to TB_nuq arrays of (n, columns[SQ_MAXIDXCOL])
-        .set TB_SIZE, 104
+        .set TB_nfk, 104                // its foreign keys: FK_SIZE each, at TB_fk (Constraint.s)
+        .set TB_fk, 112
+        .set TB_nchk, 120               // its CHECK constraints: CK_SIZE each, at TB_chk
+        .set TB_chk, 128
+        .set TB_refs, 136               // the first foreign key that references it (FK_nextref)
+        .set TB_npk, 144                // PRIMARY KEY columns (the rowid's too), at TB_pk
+        .set TB_pk, 152
+        .set TB_SIZE, 160
         .set TBF_READONLY, 1            // reads only: TB_why says why
         .set TBF_UNUSABLE, 2            // neither: TB_why says why
         .set TBF_AUTOINC, 4
@@ -117,7 +124,12 @@
         .set CO_dval, 40                // 3 CURRENT_DATE, 4 CURRENT_TIME
         .set CO_coll, 72                // 0 BINARY, 1 another collation
         .set CO_isint, 80               // 1 if the declared type is exactly INTEGER
-        .set CO_SIZE, 88
+        .set CO_type, 88                // the declared type, as written
+        .set CO_tlen, 96
+        .set CO_dtext, 104              // the DEFAULT, as written (PRAGMA table_info)
+        .set CO_dtlen, 112
+        .set CO_SIZE, 120
+        .set DK_EXPR, 5                 // CO_dkind: an expression, its node at CO_dval + SV_i
 
 // An index
         .set IX_name, 0
@@ -204,6 +216,43 @@
         .set ST_spname, 520             // SAVEPOINT, RELEASE, ROLLBACK TO: the savepoint's name
         .set ST_splen, 528
         .set ST_rbto, 536               // ROLLBACK: 1 for ROLLBACK TO
+        .set ST_pname, 544              // PRAGMA: its name
+        .set ST_plen, 552
+        .set ST_parg, 560               // the argument, as written (0: none)
+        .set ST_palen, 568
+        .set ST_pset, 576               // 1: name = value, 0: name(value) or name alone
+
+// A foreign key (Constraint.s)
+        .set FK_parent, 0               // the parent table's name, as written
+        .set FK_plen, 8
+        .set FK_n, 16                   // columns
+        .set FK_ondel, 24               // FKA_*
+        .set FK_onupd, 32
+        .set FK_defer, 40               // 1: DEFERRABLE INITIALLY DEFERRED
+        .set FK_named, 48               // 1: the parent's columns are named
+        .set FK_child, 56               // the table it belongs to
+        .set FK_ptab, 64                // the parent table, or 0 (schema load)
+        .set FK_pix, 72                 // the parent key's index; -1 the rowid; 0 not looked up yet
+        .set FK_cix, 80                 // an index on the child columns; -1 the rowid; -2 none
+        .set FK_nextref, 88             // the next foreign key that references the same parent
+        .set FK_cols, 96                // the child's column numbers (SQ_MAXIDXCOL)
+        .set FK_pslots, 224             // the parent's column numbers, once looked up
+        .set FK_pnames, 352             // the parent's columns as written: (name, length) each
+        .set FK_imap, 608               // the parent index's column j is FK column FK_imap[j]
+        .set FK_cimap, 736              // and the child index's column j is FK column FK_cimap[j]
+        .set FK_SIZE, 864
+        .set FKA_NONE, 0                // NO ACTION
+        .set FKA_RESTRICT, 1
+        .set FKA_SETNULL, 2
+        .set FKA_SETDEFAULT, 3
+        .set FKA_CASCADE, 4
+
+// A CHECK constraint: its name (the expression's text when it has none) and expression
+        .set CK_name, 0
+        .set CK_nlen, 8
+        .set CK_expr, 16
+        .set CK_ready, 24               // 1 once its names are resolved
+        .set CK_SIZE, 32
 
 // UPDATE assignment: (column name, its length, expression, slot)
         .set AS_name, 0

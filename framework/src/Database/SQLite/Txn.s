@@ -34,7 +34,8 @@
         .set SP_floor, 16               // the sub-journal's first record for it
         .set SP_npages, 24              // the page count when it opened, or -1 before any lock
         .set SP_begins, 32              // 1: this SAVEPOINT began the transaction
-        .set SP_SIZE, 40
+        .set SP_defer, 40               // deferred foreign key violations when it opened
+        .set SP_SIZE, 48
         .set PD_used, 8
         .set TX_POOL, 0x10000
 
@@ -54,6 +55,7 @@ tx_open:        .skip 8                 // an explicit transaction is open
 tx_stmt:        .skip 8                 // a statement's savepoint is open
 tx_stmt_floor:  .skip 8                 // its first sub-journal record
 tx_stmt_npages: .skip 8                 // and the page count it began with
+tx_stmt_defer:  .skip 8                 // and the deferred foreign key violations
 sp_n:           .skip 8
 sp_nused:       .skip 8
 sp_ent:         .skip SP_SIZE * SP_MAX
@@ -75,6 +77,8 @@ tx_words:                               // the statements tx_control runs, lengt
         .ascii "SAVEPOINT"
         .byte 7
         .ascii "RELEASE"
+        .byte 6
+        .ascii "PRAGMA"
         .byte 0
 
         .text
@@ -159,7 +163,8 @@ fn px_statement_more
         str     x0, [x19, #ST_spname]
         str     x1, [x19, #ST_splen]
         b       8f
-5:      mov     x0, #0
+5:      mov     x0, x19
+        bl      px_pragma               // PRAGMA (Pragma.s)
         b       9f
 8:      mov     x0, #1
 9:      restore x19, x20
@@ -256,8 +261,9 @@ fn tx_word
         restore x19, x20
         ret_fn
 
-// tx_control() -> x0 = 1 if the statement in ex_sql is BEGIN, COMMIT, END, ROLLBACK, SAVEPOINT or
-// RELEASE, which then has run. db_statement asks before it takes any lock.
+// tx_control() -> x0 = 1 if the statement in ex_sql is BEGIN, COMMIT, END, ROLLBACK, SAVEPOINT,
+// RELEASE or PRAGMA, which then has run; x1 = the rows a PRAGMA delivered. db_statement asks
+// before it takes any lock.
 fn tx_control
         save    x19, x20
         la      x9, ex_sql
@@ -298,8 +304,14 @@ fn tx_control
         b.ne    5f
         bl      tx_savepoint
         b       8f
-5:      bl      tx_release
+5:      cmp     x9, #SK_PRAGMA
+        b.ne    6f
+        bl      pragma_run
+        mov     x0, #1
+        b       9f
+6:      bl      tx_release
 8:      mov     x0, #1
+        mov     x1, #0
 9:      restore x19, x20
         ret_fn
 .Ltc_range:
@@ -349,6 +361,8 @@ fn tx_close
         la      x9, sp_nused
         str     xzr, [x9]
         la      x9, sq_sj_on
+        str     xzr, [x9]
+        la      x9, fk_deferred
         str     xzr, [x9]
         mov     x0, #0
         bl      sq_sj_truncate
@@ -417,6 +431,10 @@ fn tx_commit
         la      x9, tx_open
         ldr     x9, [x9]
         cbz     x9, .Ltx_nocommit
+        la      x9, fk_deferred         // deferred foreign keys still violated: it stays open
+        ldr     x9, [x9]
+        cmp     x9, #0
+        b.gt    .Ltx_fk
         bl      tx_schema_changed
         cbz     x0, 1f
         bl      sc_invalidate           // read the schema again, whether the commit works or not
@@ -429,6 +447,8 @@ fn tx_commit
 .Ltx_nocommit:
         lit     x0, x1, "cannot commit - no transaction is active"
         bl      px_fail
+.Ltx_fk:
+        bl      fk_fail
 
 // tx_rollback(x0 stmt): ROLLBACK, or ROLLBACK TO
 fn tx_rollback
@@ -521,6 +541,9 @@ fn tx_savepoint
         la      x12, sq_npages
         ldr     x11, [x12]
 2:      str     x11, [x9, #SP_npages]
+        la      x10, fk_deferred
+        ldr     x10, [x10]
+        str     x10, [x9, #SP_defer]
         la      x10, tx_open
         ldr     x11, [x10]
         cmp     x11, #0
@@ -600,6 +623,9 @@ fn tx_rollback_to
         sub     x10, x10, x11
         la      x11, sp_nused
         str     x10, [x11]
+        ldr     x10, [x21, #SP_defer]   // and the deferred foreign key violations it counted
+        la      x11, fk_deferred
+        str     x10, [x11]
         la      x9, sq_lock
         ldr     x9, [x9]
         cbz     x9, 8f                  // nothing read or written since BEGIN
@@ -671,6 +697,10 @@ fn tx_join
         ldr     x10, [x9]
         la      x9, tx_stmt_npages
         str     x10, [x9]
+        la      x9, fk_deferred
+        ldr     x10, [x9]
+        la      x9, tx_stmt_defer
+        str     x10, [x9]
         mov     x9, #1
         la      x10, tx_stmt
         str     x9, [x10]
@@ -714,7 +744,11 @@ fn tx_abort
         cmp     x0, x19
         b.eq    1f
         bl      sc_invalidate
-1:      bl      tx_stmt_done
+1:      la      x9, tx_stmt_defer
+        ldr     x10, [x9]
+        la      x9, fk_deferred
+        str     x10, [x9]
+        bl      tx_stmt_done
         b       9f
 5:      bl      tx_rollback_all
 9:      restore x19, x20
@@ -724,6 +758,8 @@ fn tx_abort
 // back and its locks dropped, as PHP does when the request's PDO connection goes away.
 fn db_request_end
         la      x9, db_level            // DB::transactionLevel() starts at 0 again (DB.s)
+        str     xzr, [x9]
+        la      x9, fk_state            // and PRAGMA foreign_keys as DB_FOREIGN_KEYS has it
         str     xzr, [x9]
         la      x9, tx_open
         ldr     x9, [x9]

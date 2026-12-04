@@ -88,6 +88,7 @@ px_nparam:      .skip 8
 px_lenient:     .skip 8
         .global px_jmp
 px_jmp:         .skip 8 * 14
+        .global px_cols
 px_ncols:       .skip 8
 px_nuq:         .skip 8
 px_ipk:         .skip 8
@@ -2176,13 +2177,20 @@ fn px_default
         mov     x19, x0
         mov     x9, #1
         str     x9, [x19, #CO_dkind]
+        la      x9, tk                  // its text, as PRAGMA table_info shows it
+        ldr     x9, [x9, #TKF_ptr]
+        str     x9, [x19, #CO_dtext]
         isop    OP_LP
         cbz     x0, 1f
-        bl      px_next
-        bl      px_expr
+        bl      px_soft_group           // (expr), or 0 when the expression parser cannot read it
+        stp     x1, x2, [x19, #CO_dtext]
         mov     x20, x0
-        expectop OP_RP
-        b       3f
+        cbnz    x0, 3f
+        str     xzr, [x19, #CO_dkind]
+        mov     x0, #TBF_READONLY
+        lit     x1, x2, "a DEFAULT expression this driver cannot evaluate"
+        bl      px_why
+        b       9f
 1:      kw      "CURRENT_TIMESTAMP"
         mov     x21, #2
         cbnz    x0, 2f
@@ -2210,8 +2218,10 @@ fn px_default
         bl      px_lit
         mov     x20, x0
         bl      px_next
+        bl      .Ldf_text
         b       3f
 11:     bl      px_next
+        bl      .Ldf_text
         mov     x0, #SV_INT
         mov     x1, x22
         mov     x2, #0
@@ -2220,16 +2230,18 @@ fn px_default
         b       3f
 12:     bl      px_unary                // a literal, maybe signed
         mov     x20, x0
+        bl      .Ldf_text
         b       3f
 2:      str     x21, [x19, #CO_dkind]
         bl      px_next
+        bl      .Ldf_text
         b       9f
 3:      ldr     x9, [x20, #EX_op]
         cmp     x9, #EK_LIT
         b.eq    4f
-        mov     x0, #TBF_READONLY
-        lit     x1, x2, "a DEFAULT expression"
-        bl      px_why
+        mov     x9, #DK_EXPR            // evaluated for each row that takes it
+        str     x9, [x19, #CO_dkind]
+        str     x20, [x19, #CO_dval + SV_i]
         b       9f
 4:      ldr     x1, [x20, #EX_a]
         ldr     x9, [x1, #SV_type]
@@ -2241,6 +2253,28 @@ fn px_default
         bl      memcpy
 9:      restore x21, x22
         restore x19, x20
+        ret_fn
+.Ldf_text:      // x19 the column: its DEFAULT text ends where the last token did
+        la      x9, tk
+        ldr     x9, [x9, #TKF_prev]
+        ldr     x10, [x19, #CO_dtext]
+        sub     x9, x9, x10
+        str     x9, [x19, #CO_dtlen]
+        ret
+
+// px_mark(x0 buf) and px_back(x0 buf): the tokenizer's place, kept and gone back to
+// (Constraint.s reads a CHECK that the expression parser may not know, and skips it then)
+fn px_mark
+        la      x1, tk
+        mov     x2, #TKF_SIZE
+        bl      memcpy
+        ret_fn
+
+fn px_back
+        mov     x1, x0
+        la      x0, tk
+        mov     x2, #TKF_SIZE
+        bl      memcpy
         ret_fn
 
 // px_coldef(): name [type] [constraint ...]
@@ -2298,6 +2332,7 @@ fn px_coldef
         la      x9, tk
         ldr     x24, [x9, #TKF_prev]
 5:      sub     x1, x24, x23
+        stp     x23, x1, [x19, #CO_type]
         mov     x0, x23
         stp     x23, x1, [sp, #-16]!
         bl      px_affinity
@@ -2309,6 +2344,7 @@ fn px_coldef
 6:      accept  "CONSTRAINT"
         cbz     x0, 7f
         bl      px_name
+        bl      px_cname_set
         b       6b
 7:      accept  "PRIMARY"
         cbz     x0, 8f
@@ -2327,6 +2363,11 @@ fn px_coldef
         bl      px_fail
 72:     mov     x10, #1
         str     x10, [x9]
+        str     x20, [sp, #-16]!
+        mov     x0, #1
+        mov     x1, sp
+        bl      px_note_pk
+        add     sp, sp, #16
         cbnz    x21, 74f                // INTEGER PRIMARY KEY: the rowid, unless DESC
         ldr     x9, [x19, #CO_isint]
         cbz     x9, 74f
@@ -2365,12 +2406,9 @@ fn px_coldef
         bl      px_add_uq
         add     sp, sp, #16
         b       6b
-10:     accept  "CHECK"
+10:     kw      "CHECK"
         cbz     x0, 11f
-        bl      px_skip_group
-        mov     x0, #TBF_READONLY
-        lit     x1, x2, "a CHECK constraint"
-        bl      px_why
+        bl      px_check
         b       6b
 11:     accept  "DEFAULT"
         cbz     x0, 12f
@@ -2391,10 +2429,11 @@ fn px_coldef
         b       6b
 13:     accept  "REFERENCES"
         cbz     x0, 14f
-        bl      px_skip_references
-        mov     x0, #TBF_READONLY
-        lit     x1, x2, "a foreign key"
-        bl      px_why
+        str     x20, [sp, #-16]!
+        mov     x0, #1
+        mov     x1, sp
+        bl      px_references
+        add     sp, sp, #16
         b       6b
 14:     accept  "GENERATED"
         cbz     x0, 15f
@@ -2521,6 +2560,7 @@ fn px_create_table
         stp     xzr, xzr, [x9]
         la      x9, px_pk
         str     xzr, [x9]
+        bl      px_cons_reset           // foreign keys, CHECKs, the PRIMARY KEY (Constraint.s)
         mov     x9, #-1
         la      x10, px_ipk
         str     x9, [x10]
@@ -2545,6 +2585,7 @@ fn px_create_table
 3:      accept  "CONSTRAINT"            // the table constraints
         cbz     x0, 4f
         bl      px_name
+        bl      px_cname_set
         b       3b
 4:      accept  "PRIMARY"
         cbz     x0, 5f
@@ -2563,6 +2604,9 @@ fn px_create_table
         bl      px_fail
 41:     mov     x10, #1
         str     x10, [x9]
+        mov     x0, x20
+        mov     x1, sp
+        bl      px_note_pk
         cmp     x20, #1                 // PRIMARY KEY(column): the rowid if it is INTEGER
         b.ne    43f
         cbnz    x21, 43f
@@ -2597,21 +2641,13 @@ fn px_create_table
         mov     x1, sp
         bl      px_add_uq
         b       6f
-51:     accept  "CHECK"
+51:     kw      "CHECK"
         cbz     x0, 52f
-        bl      px_skip_group
-        mov     x0, #TBF_READONLY
-        lit     x1, x2, "a CHECK constraint"
-        bl      px_why
+        bl      px_check
         b       6f
 52:     expect  "FOREIGN"
         expect  "KEY"
-        bl      px_skip_group
-        expect  "REFERENCES"
-        bl      px_skip_references
-        mov     x0, #TBF_READONLY
-        lit     x1, x2, "a foreign key"
-        bl      px_why
+        bl      px_foreign_key
 6:      acceptop OP_COMMA
         cbnz    x0, 3b
         kw      "CONSTRAINT"            // the comma between constraints is optional
@@ -2693,6 +2729,8 @@ fn px_make_table
         mul     x2, x20, x9
         bl      memcpy
 9:      mov     x0, x19
+        bl      px_cons_store
+        mov     x0, x19
         restore x21, x22
         restore x19, x20
         ret_fn

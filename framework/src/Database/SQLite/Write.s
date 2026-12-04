@@ -30,6 +30,7 @@ wr_now:         .skip 24
         .balign 16
 wr_sv:          .skip SV_SIZE * 8
 wr_kv:          .skip SV_SIZE * (SQ_MAXIDXCOL + 1)
+        .global wr_vals
 wr_vals:        .skip SV_SIZE * (SQ_MAXCOL + 1)
 wr_rid:         .skip SV_SIZE
 wr_rec:         .skip WR_RECMAX
@@ -319,7 +320,13 @@ fn wr_check
         bl      wr_constraint
 3:      add     x24, x24, #1
         b       1b
-4:      cbz     x23, 5f                 // the rowid
+4:      ldr     x9, [x19, #TB_nchk]     // CHECK constraints (Constraint.s)
+        cbz     x9, 41f
+        mov     x0, x19
+        mov     x1, x20
+        mov     x2, x21
+        bl      ck_row
+41:     cbz     x23, 5f                 // the rowid
         ldr     x0, [x19, #TB_root]
         mov     x1, x21
         mov     x2, #0
@@ -581,7 +588,13 @@ fn wr_defaults
         add     x1, x22, #CO_dval
         svcopy  x21, x1
         b       8f
-3:      str     x9, [sp, #-16]!         // CURRENT_TIMESTAMP, CURRENT_DATE, CURRENT_TIME: UTC
+3:      cmp     x9, #DK_EXPR            // an expression: evaluated for each row
+        b.ne    31f
+        ldr     x0, [x22, #CO_dval + SV_i]
+        mov     x1, x21
+        bl      ex_eval
+        b       8f
+31:     str     x9, [sp, #-16]!         // CURRENT_TIMESTAMP, CURRENT_DATE, CURRENT_TIME: UTC
         bl      now
         la      x1, wr_now
         bl      sq_fmt_datetime
@@ -689,7 +702,15 @@ fn ex_insert
         mov     x3, x24
         mov     x4, x26
         bl      wr_check
-        la      x0, wr_vals
+        ldr     x9, [x20, #TB_nfk]      // foreign keys, its own or other tables' (Constraint.s)
+        ldr     x10, [x20, #TB_refs]
+        orr     x9, x9, x10
+        cbz     x9, 61f
+        mov     x0, x20
+        la      x1, wr_vals
+        mov     x2, x24
+        bl      fk_insert
+61:     la      x0, wr_vals
         mov     x1, x21
         mov     x2, x24
         bl      wr_cell
@@ -734,9 +755,23 @@ fn ex_update
         save    x25, x26
         save    x27, x28
         mov     x19, x0
+        bl      ex_rowids
+        b       .Lupd_start
+
+// ex_update_rows(x0 stmt, x1 rowids, x2 count) -> x0 = count: the statement's assignments on
+// those rows (a foreign key's ON DELETE or ON UPDATE action, Constraint.s)
+fn ex_update_rows
+        save    x19, x20
+        save    x21, x22
+        save    x23, x24
+        save    x25, x26
+        save    x27, x28
+        mov     x19, x0
+        mov     x0, x1
+        mov     x1, x2
+.Lupd_start:
         ldr     x20, [x19, #ST_table]
         ldr     x21, [x20, #TB_ncols]
-        bl      ex_rowids
         mov     x22, x0
         mov     x23, x1
         mov     x27, #0
@@ -815,7 +850,17 @@ fn ex_update
         cmp     x25, x24
         cset    x4, ne
         bl      wr_check
-        ldr     x26, [x20, #TB_index]   // the indexes whose key changed
+        ldr     x9, [x20, #TB_nfk]      // foreign keys (Constraint.s)
+        ldr     x10, [x20, #TB_refs]
+        orr     x9, x9, x10
+        cbz     x9, 51f
+        mov     x0, x20
+        la      x1, ex_row
+        mov     x2, x24
+        la      x3, wr_vals
+        mov     x4, x25
+        bl      fk_update
+51:     ldr     x26, [x20, #TB_index]   // the indexes whose key changed
 6:      cbz     x26, 8f
         mov     x0, x26
         la      x1, ex_row
@@ -877,7 +922,11 @@ fn ex_update
         mov     x1, x25
         bl      wr_put
 .Lupd_next:
-        add     x27, x27, #1
+        la      x9, fk_hold             // its foreign keys' actions, now that it is written
+        ldr     x9, [x9]
+        cbz     x9, 55f
+        bl      fk_after
+55:     add     x27, x27, #1
         b       .Lupd_row
 .Lupd_done:
         mov     x0, x23
@@ -900,6 +949,18 @@ fn ex_delete
         bl      ex_rowids
         mov     x21, x0
         mov     x22, x1
+        b       .Ldel_start
+
+// ex_delete_rows(x0 table, x1 rowids, x2 count) -> x0 = count: those rows deleted (a foreign
+// key's ON DELETE CASCADE, Constraint.s)
+fn ex_delete_rows
+        save    x19, x20
+        save    x21, x22
+        save    x23, x24
+        mov     x20, x0
+        mov     x21, x1
+        mov     x22, x2
+.Ldel_start:
         mov     x23, #0
 1:      cmp     x23, x22
         b.hs    9f
@@ -908,7 +969,15 @@ fn ex_delete
         mov     x1, x24
         bl      ex_fetch
         cbz     x0, 2f
+        ldr     x9, [x20, #TB_nfk]      // foreign keys (Constraint.s)
+        ldr     x10, [x20, #TB_refs]
+        orr     x9, x9, x10
+        cbz     x9, 11f
         mov     x0, x20
+        la      x1, ex_row
+        mov     x2, x24
+        bl      fk_delete
+11:     mov     x0, x20
         la      x1, ex_row
         mov     x2, x24
         bl      wr_index_remove
@@ -918,6 +987,10 @@ fn ex_delete
         ldr     x0, [x20, #TB_root]
         mov     x1, x24
         bl      bt_delete
+        la      x9, fk_hold             // its foreign keys' actions, now that it is gone
+        ldr     x9, [x9]
+        cbz     x9, 2f
+        bl      fk_after
 2:      add     x23, x23, #1
         b       1b
 9:      mov     x0, x22

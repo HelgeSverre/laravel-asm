@@ -47,7 +47,8 @@ ex_ordinals:    .ascii "thstndrd"
 
         .bss
         .balign 16
-        .global ex_sql, ex_binds, ex_stmt, ex_tb, ex_last, ex_stop, ex_row, ex_rvec
+        .global ex_sql, ex_binds, ex_stmt, ex_tb, ex_last, ex_stop, ex_row, ex_rvec, rs_tb, rs_qual
+        .global ex_sink
 ex_sql:         .skip 16                // the running statement's SQL, for error messages
 ex_binds:       .skip 16                // its bindings: values, count
 ex_sink:        .skip 16                // where its rows go: function, context
@@ -238,8 +239,8 @@ fn db_statement
         bl      ex_reads
         mov     x19, x0
         cbnz    x19, 0f
-        bl      tx_control              // BEGIN, COMMIT, ROLLBACK, SAVEPOINT, RELEASE (Txn.s)
-        mov     x21, #0
+        bl      tx_control              // BEGIN, COMMIT, ROLLBACK, SAVEPOINT, RELEASE, PRAGMA (Txn.s)
+        mov     x21, x1
         cbnz    x0, 8f
 0:      eor     x0, x19, #TX_WRITE
         bl      sq_begin
@@ -275,7 +276,11 @@ fn db_statement
         b       5f
 4:      bl      ex_ddl
 5:      mov     x21, x0
-        cbnz    x19, 6f
+        la      x9, fk_count            // foreign key violations it left (Constraint.s)
+        ldr     x9, [x9]
+        cbz     x9, 51f
+        bl      fk_stmt_end
+51:     cbnz    x19, 6f
         bl      sq_commit
         b       7f
 6:      bl      sq_end
@@ -395,6 +400,7 @@ fn sql_abort_cleanup
         str     xzr, [x9]
         la      x9, cn_nb
         str     xzr, [x9]
+        bl      fk_reset
         ret_fn
 
 // ---------------------------------------------------------------------------------------------
