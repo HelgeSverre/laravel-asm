@@ -25,7 +25,7 @@ qx_ordinals:    .ascii "thstndrd"
 
         .bss
         .balign 8
-        .global ex_gen, qx_curq, qx_floor
+        .global ex_gen, qx_curq, qx_floor, qx_used
 ex_gen:         .skip 8                 // bumped by every statement: what was made for an older one is stale
 qx_curq:        .skip 8                 // the SELECT being resolved, or 0
 qx_aggok:       .skip 8                 // aggregates are allowed where names are being resolved
@@ -34,7 +34,8 @@ qx_aggmsg:      .skip 8                 // else: 0 "misuse of aggregate function
 qx_inagg:       .skip 8                 // resolving an aggregate's arguments
 qx_nslot:       .skip 8                 // the next free ex_row slot
 qx_floor:       .skip 8                 // arena memory below this outlives the current row
-qx_used:        .skip QX_MAXSLOT        // a byte per slot: read outside an aggregate's arguments
+qx_used:        .skip QX_MAXSLOT        // a byte per slot: 1 read outside an aggregate's
+                                        // arguments, | 2 read anywhere
 
         .text
 
@@ -624,6 +625,10 @@ fn qx_bind
 // an aggregate's arguments only an enclosing SELECT's columns count as read; every SELECT in
 // between reads an enclosing one's column, and its result depends on that row.
 fn qx_note_slot
+        la      x9, qx_used             // referenced at all: Access.s's covering indexes
+        ldrb    w10, [x9, x0]
+        orr     w10, w10, #2
+        strb    w10, [x9, x0]
         la      x9, qx_curq
         ldr     x10, [x9]
         cmp     x10, x1
@@ -644,7 +649,8 @@ fn qx_note_slot
         ldr     x10, [x10, #QX_up]
         b       2b
 3:      la      x9, qx_used
-        mov     w10, #1
+        ldrb    w10, [x9, x0]
+        orr     w10, w10, #1
         strb    w10, [x9, x0]
 9:      ret_fn
 
@@ -1838,7 +1844,7 @@ fn qx_finish
         b.hs    6f
         la      x9, qx_used
         ldrb    w9, [x9, x21]
-        cbz     w9, 51f
+        tbz     w9, #0, 51f
         ldr     x10, [x19, #QX_snap]
         str     x21, [x10, x23, lsl #3]
         add     x23, x23, #1
@@ -1854,13 +1860,15 @@ fn qx_finish
 // Planning
 // ---------------------------------------------------------------------------------------------
 
-// qx_cb_level(x0 node, x1 context): the largest of the SELECT's own slots the node reads.
-// Context: SELECT, largest so far.
+// qx_cb_level(x0 node, x1 [SELECT, latest position, its item]): qx_walk's callback for
+// qx_level. A column is in one item; a subquery reads at most up to its QX_refmax, so any item
+// that starts by then may be one it reads.
 fn qx_cb_level
         ldr     x9, [x0, #EX_op]
         cmp     x9, #EK_COL
         b.ne    1f
         ldr     x10, [x0, #EX_a]
+        mov     x3, #0
         b       5f
 1:      cmp     x9, #EK_SUBQ
         b.eq    2f
@@ -1874,6 +1882,7 @@ fn qx_cb_level
 4:      ldr     x10, [x10, #ST_q]       // a subquery reads what it reads of ours
         cbz     x10, 9f
         ldr     x10, [x10, #QX_refmax]
+        mov     x3, #1
 5:      ldr     x11, [x1]
         ldr     x12, [x11, #QX_lo]
         cmp     x10, x12
@@ -1881,38 +1890,45 @@ fn qx_cb_level
         ldr     x12, [x11, #QX_fhi]
         cmp     x10, x12
         b.ge    9f
-        ldr     x12, [x1, #8]
-        cmp     x10, x12
-        b.le    9f
-        str     x10, [x1, #8]
+        ldr     x12, [x11, #QX_nfrom]
+        ldr     x13, [x11, #QX_from]
+        mov     x14, #0
+6:      cmp     x14, x12
+        b.hs    9f
+        mov     x15, #FI_SIZE
+        madd    x15, x14, x15, x13
+        ldr     x16, [x15, #FI_base]
+        cmp     x10, x16
+        b.lt    8f
+        cbnz    x3, 7f
+        ldr     x17, [x15, #FI_ncols]
+        add     x17, x16, x17
+        cmp     x10, x17
+        b.gt    8f
+7:      ldr     x16, [x15, #FI_pos]
+        ldr     x17, [x1, #8]
+        cmp     x16, x17
+        b.le    8f
+        str     x16, [x1, #8]
+        str     x14, [x1, #16]
+8:      add     x14, x14, #1
+        b       6b
 9:      ret_fn
 
-// qx_level(x0 SELECT, x1 node) -> x0 = the last of the SELECT's FROM items the expression
-// reads, or -1 when it reads none
+// qx_level(x0 SELECT, x1 node) -> x0 = the FROM item, of those the expression reads, whose loop
+// runs innermost, or -1 when it reads none
 fn qx_level
-        save    x19, x20
-        mov     x19, x0
-        sub     sp, sp, #16
-        str     x19, [sp]
+        sub     sp, sp, #32
+        str     x0, [sp]
         mov     x9, #-1
         str     x9, [sp, #8]
+        str     x9, [sp, #16]
         mov     x0, x1
         la      x1, qx_cb_level
         mov     x2, sp
         bl      qx_walk
-        ldr     x10, [sp, #8]
-        add     sp, sp, #16
-        mov     x0, #-1
-        tbnz    x10, #63, 9f
-        ldr     x0, [x19, #QX_nfrom]
-1:      sub     x0, x0, #1
-        ldr     x9, [x19, #QX_from]
-        mov     x11, #FI_SIZE
-        madd    x9, x0, x11, x9
-        ldr     x9, [x9, #FI_base]
-        cmp     x10, x9
-        b.lt    1b
-9:      restore x19, x20
+        ldr     x0, [sp, #16]
+        add     sp, sp, #32
         ret_fn
 
 // qx_place(x0 SELECT, x1 node): each AND-ed term goes to the FROM item after which everything
@@ -1952,42 +1968,103 @@ fn qx_place
         restore x19, x20
         ret_fn
 
-// qx_plan(x0 SELECT): where each term is tested, how each item is read, whether to sort
+// qx_plan(x0 SELECT): the order of the loops, where each term is tested, how each item is
+// read, whether to sort
 fn qx_plan
         save    x19, x20
         save    x21, x22
         mov     x19, x0
         ldr     x20, [x19, #QX_stmt]
-        ldr     x1, [x20, #ST_where]
-        bl      qx_place
-        mov     x21, #0                 // an inner join's ON terms are WHERE terms
+        ldr     x9, [x19, #QX_nfrom]    // FROM's order to start with
+        lsl     x0, x9, #3
+        add     x0, x0, #8
+        bl      px_alloc
+        str     x0, [x19, #QX_ord]
+        mov     x21, #0
 1:      ldr     x9, [x19, #QX_nfrom]
         cmp     x21, x9
         b.hs    2f
+        ldr     x10, [x19, #QX_ord]
+        str     x21, [x10, x21, lsl #3]
         ldr     x9, [x19, #QX_from]
         mov     x10, #FI_SIZE
-        madd    x22, x21, x10, x9
-        ldr     x9, [x22, #FI_join]
-        tst     x9, #JT_LEFT
-        b.ne    11f
-        mov     x0, x19
-        ldr     x1, [x22, #FI_on]
-        bl      qx_place
-11:     add     x21, x21, #1
+        madd    x9, x21, x10, x9
+        str     x21, [x9, #FI_pos]
+        add     x21, x21, #1
         b       1b
-2:      mov     x21, #0                 // each item's access, once every term is placed
+2:      mov     x0, x19                 // WHERE's terms, and an inner join's ON terms
+        ldr     x1, [x20, #ST_where]
+        bl      qx_term_add
+        mov     x21, #0
 3:      ldr     x9, [x19, #QX_nfrom]
         cmp     x21, x9
         b.hs    4f
-        mov     x0, x19
-        mov     x1, x21
-        bl      qx_access
+        ldr     x9, [x19, #QX_from]
+        mov     x10, #FI_SIZE
+        madd    x22, x21, x10, x9
         add     x21, x21, #1
+        ldr     x9, [x22, #FI_join]
+        tst     x9, #JT_LEFT
+        b.ne    3b
+        mov     x0, x19
+        ldr     x1, [x22, #FI_on]
+        bl      qx_term_add
         b       3b
 4:      mov     x0, x19
+        bl      qx_order
+        mov     x21, #0                 // each term where what it reads is in ex_row
+5:      ldr     x9, [x19, #QX_nterms]
+        cmp     x21, x9
+        b.hs    6f
+        ldr     x9, [x19, #QX_terms]
+        ldr     x1, [x9, x21, lsl #3]
+        mov     x0, x19
+        bl      qx_place
+        add     x21, x21, #1
+        b       5b
+6:      mov     x21, #0                 // each item's access
+7:      ldr     x9, [x19, #QX_nfrom]
+        cmp     x21, x9
+        b.hs    8f
+        mov     x0, x19
+        mov     x1, x21
+        mov     x2, #1
+        bl      qx_access
+        add     x21, x21, #1
+        b       7b
+8:      mov     x0, x19
         bl      qx_aorder
         restore x21, x22
         restore x19, x20
+        ret_fn
+
+// qx_term_add(x0 SELECT, x1 node): each AND-ed term onto QX_terms
+fn qx_term_add
+        save    x19, x20
+        mov     x19, x0
+        mov     x20, x1
+        cbz     x20, 9f
+        ldr     x9, [x20, #EX_op]
+        cmp     x9, #EK_AND
+        b.ne    1f
+        ldr     x1, [x20, #EX_a]
+        bl      qx_term_add
+        mov     x0, x19
+        ldr     x1, [x20, #EX_b]
+        bl      qx_term_add
+        b       9f
+1:      ldr     x0, [x19, #QX_terms]
+        ldr     x1, [x19, #QX_nterms]
+        ldr     x2, [x19, #QX_tcap]
+        mov     x3, #8
+        bl      px_vec
+        str     x0, [x19, #QX_terms]
+        str     x1, [x19, #QX_tcap]
+        ldr     x9, [x19, #QX_nterms]
+        str     x20, [x0, x9, lsl #3]
+        add     x9, x9, #1
+        str     x9, [x19, #QX_nterms]
+9:      restore x19, x20
         ret_fn
 
 // ---------------------------------------------------------------------------------------------

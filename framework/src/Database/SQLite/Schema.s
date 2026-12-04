@@ -41,11 +41,11 @@ sc_master_tb:
         .quad   sc_n_schema, 13, 1, 5, sc_master_cols, -1, TBF_READONLY | TBF_SYSTEM
         .quad   sc_why_system, sc_why_system_len, 0, 0, 0, 0
 sc_master_cols:
-        .quad   sc_n_type, 4, AFF_TEXT, 0, 0, 0, 0, 0, 0, 0, 0
-        .quad   sc_n_name, 4, AFF_TEXT, 0, 0, 0, 0, 0, 0, 0, 0
-        .quad   sc_n_tbl, 8, AFF_TEXT, 0, 0, 0, 0, 0, 0, 0, 0
-        .quad   sc_n_root, 8, AFF_INTEGER, 0, 0, 0, 0, 0, 0, 0, 0
-        .quad   sc_n_sql, 3, AFF_TEXT, 0, 0, 0, 0, 0, 0, 0, 0
+        .quad   sc_n_type, 4, AFF_TEXT, 0, 0, 0, 0, 0, 0, 0, 0, 1
+        .quad   sc_n_name, 4, AFF_TEXT, 0, 0, 0, 0, 0, 0, 0, 0, 1
+        .quad   sc_n_tbl, 8, AFF_TEXT, 0, 0, 0, 0, 0, 0, 0, 0, 1
+        .quad   sc_n_root, 8, AFF_INTEGER, 0, 0, 0, 0, 0, 0, 0, 0, 1
+        .quad   sc_n_sql, 3, AFF_TEXT, 0, 0, 0, 0, 0, 0, 0, 0, 1
 
         .section .rodata
 sc_n_schema:    .ascii "sqlite_schema"

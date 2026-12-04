@@ -40,6 +40,15 @@ ac_q:           .skip 8                 // the SELECT being planned
 ac_i:           .skip 8                 // which of its items
 ac_fi:          .skip 8                 // that item
 ac_ci:          .skip 8                 // CI_* per column of its table, the rowid's last
+ac_apply:       .skip 8                 // 1: the plan is kept (statement memory), 0: estimated
+ac_nout:        .skip 8                 // qx_adjust: the rows, and the most an = term cuts them
+ac_reduce:      .skip 8
+od_best:        .skip 8                 // qx_order: the cheapest order so far, and its cost
+od_bestord:     .skip 8
+od_brows:       .skip 8                 // its rows, and the cost it carried
+od_bcarry:      .skip 8
+od_sort:        .skip 8                 // 1: the outermost loop does not give ORDER BY's order
+od_mask:        .skip 8                 // the items placed
 
         .text
 
@@ -98,8 +107,10 @@ leaf qx_leadd
 // Planning
 // ---------------------------------------------------------------------------------------------
 
-// qx_access(x0 SELECT, x1 item): how the item's rows are read, from the terms Query.s placed on
-// it (and its ON terms, for LEFT JOIN)
+// qx_access(x0 SELECT, x1 item, x2 1 to keep the plan, 0 to estimate it) -> x0 = what a pass
+// over the item costs, x1 = the rows it gives (LogEsts). The terms are WHERE's and the inner
+// joins' ON terms, and the item's own ON terms for LEFT JOIN; a term helps when what it compares
+// the column with reads only items whose loops run outside this one (FI_pos).
 fn qx_access
         save    x19, x20
         save    x21, x22
@@ -107,8 +118,10 @@ fn qx_access
         save    x25, x26
         save    x27, x28
         sub     sp, sp, #48             // the best so far: cost, way (0 scan, 1 rowid, 2 index),
-        mov     x19, x0                 // index, key columns, range column
+        mov     x19, x0                 // index, key columns, range column, rows
         mov     x20, x1
+        la      x9, ac_apply
+        str     x2, [x9]
         la      x9, ac_q
         str     x19, [x9]
         la      x9, ac_i
@@ -122,27 +135,41 @@ fn qx_access
         str     xzr, [x21, #FI_nkeys]
         str     xzr, [x21, #FI_lo]
         str     xzr, [x21, #FI_hi]
+        mov     x9, #216                // a full scan: N rows, three times over
+        stp     x9, xzr, [sp]
+        mov     x9, #200
+        str     x9, [sp, #40]
         ldr     x22, [x21, #FI_table]
-        cbz     x22, 99f
+        cbz     x22, 90f
         ldr     x23, [x21, #FI_ncols]
         add     x0, x23, #1
         lsl     x0, x0, #6
-        bl      px_alloc
-        la      x9, ac_ci
-        str     x0, [x9]
+        mov     x26, x0
+        bl      arena_alloc
         mov     x24, x0
-        ldr     x0, [x21, #FI_filt]
+        mov     w1, #0
+        mov     x2, x26
+        bl      memset
+        la      x9, ac_ci
+        str     x24, [x9]
+        mov     x26, #0
+1:      ldr     x9, [x19, #QX_nterms]
+        cmp     x26, x9
+        b.hs    11f
+        ldr     x9, [x19, #QX_terms]
+        ldr     x0, [x9, x26, lsl #3]
         bl      qx_gather
-        ldr     x9, [x21, #FI_join]
+        add     x26, x26, #1
+        b       1b
+11:     ldr     x9, [x21, #FI_join]
         tst     x9, #JT_LEFT
-        b.eq    1f
+        b.eq    12f
         ldr     x0, [x21, #FI_on]
         bl      qx_gather
-1:      mov     x9, #216                // a full scan: N rows, three times over
-        stp     x9, xzr, [sp]
-        add     x25, x24, x23, lsl #6   // the rowid
+12:     add     x25, x24, x23, lsl #6   // the rowid
         ldr     x9, [x25, #CI_eq]
         cbz     x9, 2f
+        mov     x27, #0                 // one row
         mov     x0, #43                 // one seek
         mov     x1, #16
         bl      qx_leadd
@@ -151,16 +178,17 @@ fn qx_access
         cbz     x9, 3f
         ldr     x0, [x9, #EX_c]
         bl      qx_le
-        mov     x26, x0
-        add     x1, x26, #16
+        mov     x27, x0
+        add     x1, x27, #16
         mov     x0, #43
         bl      qx_leadd
-        add     x0, x0, x26
+        add     x0, x0, x27
         b       4f
 3:      mov     x0, #200
         mov     x1, x25
         bl      qx_range_est
         cbz     x1, 5f
+        mov     x27, x0
         add     x1, x0, #16
         mov     x0, #43
         bl      qx_leadd
@@ -169,6 +197,7 @@ fn qx_access
         b.ge    5f
         mov     x9, #1
         stp     x0, x9, [sp]
+        str     x27, [sp, #40]
 5:      ldr     x26, [x22, #TB_index]
 6:      cbz     x26, 20f
         mov     x0, x26
@@ -185,10 +214,11 @@ fn qx_access
         stp     x0, x9, [sp]
         str     x26, [sp, #16]
         stp     x1, x2, [sp, #24]
+        str     x3, [sp, #40]
 7:      ldr     x26, [x26, #IX_next]
         b       6b
 20:     ldr     x9, [sp, #8]
-        cbz     x9, 99f
+        cbz     x9, 80f
         cmp     x9, #1
         b.ne    30f
         mov     x9, #AX_ROWID
@@ -199,15 +229,15 @@ fn qx_access
         mov     x27, #2
         cbz     x26, 23f
 21:     mov     x0, #16
-        bl      px_alloc
+        bl      qx_aalloc
         stp     x26, x27, [x0]
         str     x0, [x21, #FI_keys]
         mov     x9, #1
         str     x9, [x21, #FI_nkeys]
-        b       99f
+        b       80f
 23:     mov     x0, x25
         bl      qx_set_range
-        b       99f
+        b       80f
 30:     mov     x9, #AX_INDEX
         str     x9, [x21, #FI_access]
         ldr     x26, [sp, #16]
@@ -216,7 +246,7 @@ fn qx_access
         str     x27, [x21, #FI_nkeys]
         cbz     x27, 32f
         lsl     x0, x27, #4
-        bl      px_alloc
+        bl      qx_aalloc
         str     x0, [x21, #FI_keys]
         mov     x28, #0
 31:     cmp     x28, x27
@@ -234,14 +264,388 @@ fn qx_access
         add     x28, x28, #1
         b       31b
 32:     ldr     x9, [sp, #32]
-        tbnz    x9, #63, 99f
+        tbnz    x9, #63, 80f
         add     x0, x24, x9, lsl #6
         bl      qx_set_range
-99:     add     sp, sp, #48
+80:     ldr     x0, [sp, #40]           // the terms the access leaves to test cut the rows
+        bl      qx_adjust
+        str     x0, [sp, #40]
+90:     ldr     x0, [sp]
+        ldr     x1, [sp, #40]
+        add     sp, sp, #48
         restore x27, x28
         restore x25, x26
         restore x23, x24
         restore x21, x22
+        restore x19, x20
+        ret_fn
+
+// qx_aalloc(x0 bytes) -> x0: statement memory for a plan kept, the arena's for an estimate
+fn qx_aalloc
+        la      x9, ac_apply
+        ldr     x9, [x9]
+        cbz     x9, 1f
+        bl      px_alloc
+        ret_fn
+1:      bl      arena_alloc
+        ret_fn
+
+// qx_adjust(x0 rows) -> x0 = the rows the item gives once the terms its access does not use
+// are tested too (whereLoopOutputAdjust): one less for each, and for an = term at most the
+// table's rows over 4 (over 2 for = -1, 0 or 1)
+fn qx_adjust
+        save    x19, x20
+        la      x9, ac_nout
+        str     x0, [x9]
+        la      x9, ac_reduce
+        str     xzr, [x9]
+        mov     x19, #0
+1:      la      x9, ac_q
+        ldr     x9, [x9]
+        ldr     x10, [x9, #QX_nterms]
+        cmp     x19, x10
+        b.hs    2f
+        ldr     x9, [x9, #QX_terms]
+        ldr     x0, [x9, x19, lsl #3]
+        bl      qx_adj1
+        add     x19, x19, #1
+        b       1b
+2:      la      x9, ac_fi
+        ldr     x9, [x9]
+        ldr     x10, [x9, #FI_join]
+        tst     x10, #JT_LEFT
+        b.eq    3f
+        ldr     x0, [x9, #FI_on]
+        bl      qx_adj1
+3:      la      x9, ac_nout
+        ldr     x0, [x9]
+        la      x9, ac_reduce
+        ldr     x9, [x9]
+        mov     x10, #200
+        sub     x10, x10, x9
+        cmp     x0, x10
+        csel    x0, x0, x10, lt
+        restore x19, x20
+        ret_fn
+
+// qx_adj1(x0 node): qx_adjust, for each AND-ed term of the node
+fn qx_adj1
+        save    x19, x20
+        mov     x19, x0
+        cbz     x19, 9f
+        ldr     x9, [x19, #EX_op]
+        cmp     x9, #EK_AND
+        b.ne    1f
+        ldr     x0, [x19, #EX_a]
+        bl      qx_adj1
+        ldr     x0, [x19, #EX_b]
+        bl      qx_adj1
+        b       9f
+1:      la      x9, ac_q                // only terms tested at this item
+        ldr     x0, [x9]
+        mov     x1, x19
+        bl      qx_level
+        la      x9, ac_i
+        ldr     x9, [x9]
+        cmp     x0, x9
+        b.ne    9f
+        la      x9, ac_fi               // that its access does not use already
+        ldr     x9, [x9]
+        ldr     x10, [x9, #FI_lo]
+        cmp     x10, x19
+        b.eq    9f
+        ldr     x10, [x9, #FI_hi]
+        cmp     x10, x19
+        b.eq    9f
+        ldr     x10, [x9, #FI_access]
+        cbz     x10, 3f
+        ldr     x10, [x9, #FI_nkeys]
+        ldr     x11, [x9, #FI_keys]
+2:      cbz     x10, 3f
+        ldr     x12, [x11], #16
+        cmp     x12, x19
+        b.eq    9f
+        sub     x10, x10, #1
+        b       2b
+3:      la      x9, ac_nout
+        ldr     x10, [x9]
+        sub     x10, x10, #1
+        str     x10, [x9]
+        ldr     x9, [x19, #EX_op]
+        cmp     x9, #EK_CMP
+        b.eq    4f
+        cmp     x9, #EK_IS
+        b.ne    9f
+4:      ldr     x9, [x19, #EX_c]
+        cbnz    x9, 9f
+        mov     x20, #20
+        ldr     x9, [x19, #EX_b]
+        ldr     x10, [x9, #EX_op]
+        cmp     x10, #EK_LIT
+        b.ne    5f
+        ldr     x9, [x9, #EX_a]
+        ldr     x10, [x9, #SV_type]
+        cmp     x10, #SV_INT
+        b.ne    5f
+        ldr     x10, [x9, #SV_i]
+        add     x10, x10, #1
+        cmp     x10, #2
+        b.hi    5f
+        mov     x20, #10
+5:      la      x9, ac_reduce
+        ldr     x10, [x9]
+        cmp     x20, x10
+        csel    x10, x20, x10, gt
+        str     x10, [x9]
+9:      restore x19, x20
+        ret_fn
+
+// qx_order(x0 SELECT): the order of its loops, QX_ord, and each item's FI_pos: of the orders
+// that keep a LEFT or CROSS JOIN's item after every item before it in FROM, the one that costs
+// least (wherePathSolver), FROM's own on a tie, with the cost of a sort when the outermost item
+// does not give ORDER BY's order. Up to six items; past that, FROM's order.
+fn qx_order
+        save    x19, x20
+        save    x21, x22
+        mov     x19, x0
+        ldr     x20, [x19, #QX_nfrom]
+        cmp     x20, #2
+        b.lo    9f
+        cmp     x20, #6
+        b.hi    9f
+        mov     x21, #1                 // nothing to choose when every item after the first
+1:      cmp     x21, x20                // is a LEFT or CROSS JOIN's
+        b.hs    9f
+        ldr     x9, [x19, #QX_from]
+        mov     x10, #FI_SIZE
+        madd    x9, x21, x10, x9
+        ldr     x9, [x9, #FI_join]
+        add     x21, x21, #1
+        tst     x9, #(JT_LEFT | JT_CROSS)
+        b.ne    1b
+        la      x9, ac_q
+        str     x19, [x9]
+        bl      arena_top
+        mov     x22, x0
+        mov     x9, #0x7fffffff
+        la      x10, od_best
+        str     x9, [x10]
+        la      x10, od_brows
+        str     x9, [x10]
+        la      x10, od_bcarry
+        str     x9, [x10]
+        lsl     x0, x20, #3
+        bl      arena_alloc
+        la      x9, od_bestord
+        str     x0, [x9]
+        la      x9, od_mask
+        str     xzr, [x9]
+        mov     x21, #0                 // none placed yet
+2:      cmp     x21, x20
+        b.hs    3f
+        ldr     x9, [x19, #QX_from]
+        mov     x10, #FI_SIZE
+        madd    x9, x21, x10, x9
+        mov     x10, #1000
+        str     x10, [x9, #FI_pos]
+        add     x21, x21, #1
+        b       2b
+3:      mov     x0, #0
+        mov     x1, #0
+        mov     x2, #0
+        bl      qx_odfs
+        la      x9, od_bestord          // the winner
+        ldr     x9, [x9]
+        ldr     x10, [x19, #QX_ord]
+        mov     x21, #0
+4:      cmp     x21, x20
+        b.hs    5f
+        ldr     x11, [x9, x21, lsl #3]
+        str     x11, [x10, x21, lsl #3]
+        ldr     x12, [x19, #QX_from]
+        mov     x13, #FI_SIZE
+        madd    x12, x11, x13, x12
+        str     x21, [x12, #FI_pos]
+        add     x21, x21, #1
+        b       4b
+5:      mov     x0, x22
+        bl      arena_rewind
+9:      restore x21, x22
+        restore x19, x20
+        ret_fn
+
+// qx_odfs(x0 loops placed, x1 rows they give, x2 their cost as the next loop sees it):
+// qx_order's search, each item that may come next in turn. As in wherePathSolver, a path that
+// needs no sort carries its cost less 2 to the next loop, and paths compare by cost, then rows,
+// then that carried cost; the first found wins a tie.
+fn qx_odfs
+        save    x19, x20
+        save    x21, x22
+        save    x23, x24
+        save    x25, x26
+        save    x27, x28
+        mov     x19, x0
+        mov     x20, x1
+        mov     x21, x2
+        la      x9, ac_q
+        ldr     x22, [x9]
+        mov     x23, #0                 // the item
+1:      ldr     x9, [x22, #QX_nfrom]
+        cmp     x23, x9
+        b.hs    9f
+        la      x9, od_mask
+        ldr     x10, [x9]
+        lsr     x11, x10, x23
+        tbnz    x11, #0, 8f             // placed
+        ldr     x9, [x22, #QX_from]
+        mov     x11, #FI_SIZE
+        madd    x24, x23, x11, x9
+        ldr     x9, [x24, #FI_join]
+        tst     x9, #(JT_LEFT | JT_CROSS)
+        b.eq    2f
+        mov     x11, #1                 // only after every item before it
+        lsl     x11, x11, x23
+        sub     x11, x11, #1
+        and     x12, x10, x11
+        cmp     x12, x11
+        b.ne    8f
+2:      mov     x11, #1
+        lsl     x11, x11, x23
+        orr     x10, x10, x11
+        la      x9, od_mask
+        str     x10, [x9]
+        str     x19, [x24, #FI_pos]
+        ldr     x9, [x22, #QX_ord]
+        str     x23, [x9, x19, lsl #3]
+        bl      arena_top
+        mov     x25, x0
+        mov     x0, x22
+        mov     x1, x23
+        mov     x2, #0
+        bl      qx_access
+        mov     x27, x1                 // its rows
+        add     x0, x0, x20             // this loop, once per row of the loops outside it
+        mov     x1, x21
+        bl      qx_leadd
+        mov     x26, x0
+        add     x27, x20, x27           // the rows of the path
+        cbnz    x19, 21f
+        mov     x0, x24                 // the outermost loop: whether ORDER BY needs a sort
+        bl      qx_odsort
+21:     ldr     x9, [x22, #QX_nfrom]
+        sub     x9, x9, #1
+        cmp     x19, x9
+        b.eq    3f
+        la      x9, od_best             // costs only grow as loops are added
+        ldr     x9, [x9]
+        cmp     x26, x9
+        b.gt    7f
+        la      x9, od_sort
+        ldr     x9, [x9]
+        cbnz    x9, 22f
+        sub     x26, x26, #2
+22:     add     x0, x19, #1
+        mov     x1, x27
+        mov     x2, x26
+        bl      qx_odfs
+        b       7f
+3:      mov     x28, x26                // all of them: the sort, if ORDER BY wants one
+        la      x9, od_sort
+        ldr     x9, [x9]
+        cbnz    x9, 4f
+        sub     x26, x26, #2
+        b       5f
+4:      mov     x0, x27
+        bl      qx_sortcost
+        mov     x1, x0
+        mov     x0, x28
+        bl      qx_leadd
+        add     x28, x0, #3
+5:      la      x9, od_best
+        ldr     x10, [x9]
+        cmp     x28, x10
+        b.lt    6f
+        b.gt    7f
+        la      x9, od_brows
+        ldr     x10, [x9]
+        cmp     x27, x10
+        b.lt    6f
+        b.gt    7f
+        la      x9, od_bcarry
+        ldr     x10, [x9]
+        cmp     x26, x10
+        b.ge    7f
+6:      la      x9, od_best
+        str     x28, [x9]
+        la      x9, od_brows
+        str     x27, [x9]
+        la      x9, od_bcarry
+        str     x26, [x9]
+        la      x9, od_bestord
+        ldr     x0, [x9]
+        ldr     x1, [x22, #QX_ord]
+        ldr     x2, [x22, #QX_nfrom]
+        lsl     x2, x2, #3
+        bl      memcpy
+7:      mov     x0, x25
+        bl      arena_rewind
+        la      x9, od_mask
+        ldr     x10, [x9]
+        mov     x11, #1
+        lsl     x11, x11, x23
+        bic     x10, x10, x11
+        str     x10, [x9]
+        mov     x9, #1000
+        str     x9, [x24, #FI_pos]
+8:      add     x23, x23, #1
+        b       1b
+9:      restore x27, x28
+        restore x25, x26
+        restore x23, x24
+        restore x21, x22
+        restore x19, x20
+        ret_fn
+
+// qx_odsort(x0 the outermost loop's item, as planned): od_sort = 1 if ORDER BY needs a sort
+fn qx_odsort
+        la      x9, od_sort
+        str     xzr, [x9]
+        la      x9, ac_q
+        ldr     x1, [x9]
+        ldr     x9, [x1, #QX_stmt]
+        ldr     x9, [x9, #ST_norder]
+        cbz     x9, 9f
+        ldr     x9, [x1, #QX_isagg]
+        cbnz    x9, 9f
+        la      x9, ac_fi
+        str     x0, [x9]
+        mov     x0, x1
+        bl      qx_sorted
+        eor     x0, x0, #1
+        la      x9, od_sort
+        str     x0, [x9]
+9:      ret_fn
+
+// qx_sortcost(x0 rows) -> x0 = what sorting them costs (whereSortingCost)
+fn qx_sortcost
+        save    x19, x20
+        mov     x19, x0
+        la      x9, ac_q
+        ldr     x9, [x9]
+        ldr     x9, [x9, #QX_stmt]
+        ldr     x0, [x9, #ST_ncol]
+        add     x0, x0, #59
+        mov     x9, #30
+        udiv    x0, x0, x9
+        bl      qx_le
+        add     x20, x19, x0
+        mov     x0, #0
+        cmp     x19, #10
+        b.le    1f
+        mov     x0, x19
+        bl      qx_le
+        sub     x0, x0, #33
+1:      add     x0, x20, x0
         restore x19, x20
         ret_fn
 
@@ -274,7 +678,8 @@ leaf qx_set_range
         ret
 
 // qx_ixcost(x0 index) -> x0 = the cost of reading the item by it, or -1 when no term helps;
-// x1 = the leading columns = or IN fix, x2 = the column a range is on after them, or -1
+// x1 = the leading columns = or IN fix, x2 = the column a range is on after them, or -1,
+// x3 = the rows it gives
 fn qx_ixcost
         save    x19, x20
         save    x21, x22
@@ -340,20 +745,130 @@ fn qx_ixcost
         mov     x9, x1
 7:      cbnz    x9, 71f
         mov     x25, #-1
-        cbz     x23, 98f                // no key, no range: no help
-71:     add     x1, x26, #8             // the index's entries: rows + 1 + 15 * its width over
-        mov     x0, #43                 // the table's, taken as 7; one seek first
+        cbnz    x23, 71f
+        mov     x0, x19                 // no key, no range: a scan of every entry, when the
+        bl      qx_covers               // index holds every column wanted and is narrower than
+        cbz     x0, 98f                 // the table
+        mov     x0, x19
+        bl      qx_ixfactor
+        cmp     x0, #15
+        b.hs    98f
+        add     x0, x0, #201
+        mov     x1, #0
+        mov     x2, #-1
+        mov     x3, #200
+        b       99f
+71:     mov     x0, x19                 // the entries: rows + 1 + 15 * its width over the
+        bl      qx_ixfactor             // table's, after a seek
+        add     x1, x26, #1
+        add     x1, x1, x0
+        mov     x0, #43
         bl      qx_leadd
-        add     x0, x0, x24
-        add     x1, x26, #16            // then each row from the table
+        add     x20, x0, x24
+        mov     x0, x19
+        bl      qx_covers
+        cbnz    x0, 72f
+        mov     x0, x20                 // then each row from the table
+        add     x1, x26, #16
         bl      qx_leadd
+        mov     x20, x0
+72:     mov     x0, x20
         mov     x1, x23
         mov     x2, x25
+        mov     x3, x26
         b       99f
 98:     mov     x0, #-1
 99:     restore x25, x26
         restore x23, x24
         restore x21, x22
+        restore x19, x20
+        ret_fn
+
+// qx_covers(x0 index) -> x0 = 1 if the index holds every column the statement reads of the
+// item (the rowid it always holds)
+fn qx_covers
+        save    x19, x20
+        save    x21, x22
+        mov     x19, x0
+        la      x9, ac_fi
+        ldr     x9, [x9]
+        ldr     x20, [x9, #FI_base]
+        ldr     x21, [x9, #FI_ncols]
+        ldr     x22, [x9, #FI_table]
+        ldr     x22, [x22, #TB_ipk]
+        mov     x10, #0
+1:      cmp     x10, x21
+        b.hs    8f
+        la      x9, qx_used
+        add     x11, x20, x10
+        ldrb    w9, [x9, x11]
+        tbz     w9, #1, 4f
+        cmp     x10, x22
+        b.eq    4f
+        ldr     x12, [x19, #IX_ncols]
+        add     x13, x19, #IX_cols
+2:      cbz     x12, 9f
+        ldr     x14, [x13], #8
+        cmp     x14, x10
+        b.eq    4f
+        sub     x12, x12, #1
+        b       2b
+4:      add     x10, x10, #1
+        b       1b
+8:      mov     x0, #1
+        b       10f
+9:      mov     x0, #0
+10:     restore x21, x22
+        restore x19, x20
+        ret_fn
+
+// qx_ixfactor(x0 index) -> x0 = 15 * its entries' width over the item's rows' width (LogEsts
+// of estimateIndexWidth and estimateTableWidth): what reading an entry costs, a row's being 15
+fn qx_ixfactor
+        save    x19, x20
+        mov     x19, x0
+        la      x9, ac_fi
+        ldr     x9, [x9]
+        ldr     x9, [x9, #FI_table]
+        ldr     x10, [x9, #TB_cols]
+        mov     x0, #1                  // the rowid
+        ldr     x11, [x19, #IX_ncols]
+        add     x12, x19, #IX_cols
+1:      cbz     x11, 2f
+        ldr     x13, [x12], #8
+        mov     x14, #CO_SIZE
+        madd    x13, x13, x14, x10
+        ldr     x13, [x13, #CO_szest]
+        cmp     x13, #1
+        csinc   x13, x13, xzr, hs
+        add     x0, x0, x13
+        sub     x11, x11, #1
+        b       1b
+2:      lsl     x0, x0, #2
+        bl      qx_le
+        mov     x20, x0
+        la      x9, ac_fi
+        ldr     x9, [x9]
+        ldr     x9, [x9, #FI_table]
+        ldr     x10, [x9, #TB_cols]
+        ldr     x11, [x9, #TB_ncols]
+        ldr     x12, [x9, #TB_ipk]
+        lsr     x0, x12, #63            // the rowid, when no column is it
+3:      cbz     x11, 4f
+        ldr     x13, [x10, #CO_szest]
+        cmp     x13, #1
+        csinc   x13, x13, xzr, hs
+        add     x0, x0, x13
+        add     x10, x10, #CO_SIZE
+        sub     x11, x11, #1
+        b       3b
+4:      lsl     x0, x0, #2
+        bl      qx_le
+        mov     x9, #15
+        mul     x10, x20, x9
+        cmp     x0, #1
+        csinc   x0, x0, xzr, hs
+        udiv    x0, x10, x0
         restore x19, x20
         ret_fn
 
@@ -421,16 +936,27 @@ leaf qx_affok
 7:      mov     x0, #1
         ret
 
-// qx_before(x0 node) -> x0 = 1 if the expression reads only items before the one being planned
+// qx_before(x0 node) -> x0 = 1 if the expression reads only items whose loops run outside the
+// one being planned
 fn qx_before
         mov     x1, x0
         la      x9, ac_q
         ldr     x0, [x9]
         bl      qx_level
-        la      x9, ac_i
+        tbnz    x0, #63, 1f
+        la      x9, ac_q
         ldr     x9, [x9]
-        cmp     x0, x9
+        ldr     x9, [x9, #QX_from]
+        mov     x10, #FI_SIZE
+        madd    x9, x0, x10, x9
+        ldr     x9, [x9, #FI_pos]
+        la      x10, ac_fi
+        ldr     x10, [x10]
+        ldr     x10, [x10, #FI_pos]
+        cmp     x9, x10
         cset    x0, lt
+        ret_fn
+1:      mov     x0, #1
         ret_fn
 
 // qx_gather(x0 node): each AND-ed term that could drive a seek, into the columns' CIs
@@ -581,7 +1107,11 @@ fn qx_aorder
         cbnz    x9, 7f
         ldr     x9, [x19, #QX_nfrom]
         cbz     x9, 7f
+        ldr     x9, [x19, #QX_ord]      // the outermost loop's item
+        ldr     x9, [x9]
         ldr     x21, [x19, #QX_from]
+        mov     x10, #FI_SIZE
+        madd    x21, x9, x10, x21
         la      x9, ac_fi
         str     x21, [x9]
         mov     x0, x19
@@ -612,8 +1142,8 @@ fn qx_aorder
         restore x19, x20
         ret_fn
 
-// qx_sorted(x0 SELECT) -> x0 = 1 if its outermost item (ac_fi), read as planned, gives rows in
-// ORDER BY's order: the index's columns then the rowid (or the rowid alone), with the columns
+// qx_sorted(x0 SELECT) -> x0 = 1 if its outermost loop's item (ac_fi), read as planned, gives
+// rows in ORDER BY's order: the index's columns then the rowid (or the rowid alone), with the columns
 // an = fixes left out, all ascending, BINARY
 fn qx_sorted
         save    x19, x20
@@ -623,7 +1153,8 @@ fn qx_sorted
         save    x27, x28
         mov     x19, x0
         ldr     x20, [x19, #QX_stmt]
-        ldr     x21, [x19, #QX_from]
+        la      x21, ac_fi
+        ldr     x21, [x21]
         ldr     x22, [x21, #FI_ncols]   // the rowid
         mov     x23, #0                 // the index, or 0
         mov     x24, #0                 // its key columns

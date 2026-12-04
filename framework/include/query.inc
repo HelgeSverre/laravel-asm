@@ -52,7 +52,11 @@
         .set QX_cset, 360               // IN (SELECT ...): the values as a hash set
         .set QX_cnull, 368              // and whether one of them was NULL
         .set QX_cany, 376               // the subquery produced a row
-        .set QX_SIZE, 384
+        .set QX_ord, 384                // the FROM items in the order the loops run, outermost first
+        .set QX_terms, 392              // WHERE's and inner joins' ON terms, AND split: array,
+        .set QX_nterms, 400             // how many, capacity
+        .set QX_tcap, 408
+        .set QX_SIZE, 416
 
 // A hash set: entries chained per bucket
         .set HS_buckets, 0

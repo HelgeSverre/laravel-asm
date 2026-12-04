@@ -117,9 +117,11 @@ fn qx_loop
         mov     x0, x19
         bl      qx_row
         b       9f
-1:      ldr     x9, [x19, #QX_from]
+1:      ldr     x9, [x19, #QX_ord]      // the item this loop reads
+        ldr     x11, [x9, x20, lsl #3]
+        ldr     x9, [x19, #QX_from]
         mov     x10, #FI_SIZE
-        madd    x21, x20, x10, x9
+        madd    x21, x11, x10, x9
         mov     x22, #0                 // LEFT JOIN: a row matched
         mov     x0, x21
         bl      qx_open

@@ -2102,6 +2102,90 @@ fn px_affinity
 5:      mov     x0, #1
         ret
 
+// px_szest(x0 type, x1 len, x2 affinity) -> x0 = the column's width as sqlite3's planner
+// guesses it (sqlite3AffinityType's szEst), an integer's being 1: k / 4 + 1 for CHAR(k) and
+// BLOB(k), 5 for other text and blobs, 1 for the rest and for no type at all
+fn px_szest
+        save    x19, x20
+        save    x21, x22
+        mov     x19, x0
+        mov     x20, x1
+        mov     x0, #1
+        cbz     x20, 9f
+        cmp     x2, #AFF_NUMERIC
+        b.hs    9f
+        mov     x21, x2
+        lit     x2, x3, "CHAR"          // the size follows the last CHAR
+        bl      .Lafter
+        mov     x22, x0
+        tbz     x22, #63, 3f
+        cmp     x21, #AFF_BLOB          // or BLOB(
+        b.ne    2f
+        lit     x2, x3, "BLOB"
+        bl      .Lafter
+        tbnz    x0, #63, 2f
+        cmp     x0, x20
+        b.hs    2f
+        ldrb    w9, [x19, x0]
+        cmp     w9, #'('
+        b.ne    2f
+        mov     x22, x0
+        b       3f
+2:      mov     x0, #5
+        b       9f
+3:      mov     x0, #0                  // its first number, if any
+4:      cmp     x22, x20
+        b.hs    7f
+        ldrb    w9, [x19, x22]
+        add     x22, x22, #1
+        sub     w9, w9, #'0'
+        cmp     w9, #9
+        b.hi    4b
+5:      mov     x10, #10
+        madd    x0, x0, x10, x9
+        mov     x10, #1024
+        cmp     x0, x10
+        csel    x0, x0, x10, lo
+        cmp     x22, x20
+        b.hs    7f
+        ldrb    w9, [x19, x22]
+        add     x22, x22, #1
+        sub     w9, w9, #'0'
+        cmp     w9, #9
+        b.ls    5b
+7:      lsr     x0, x0, #2
+        add     x0, x0, #1
+        cmp     x0, #255
+        mov     x9, #255
+        csel    x0, x0, x9, ls
+9:      restore x21, x22
+        restore x19, x20
+        ret_fn
+.Lafter:        // x19, x20 the type; x2, x3 an upper-case word -> x0 = where its last occurrence
+        mov     x0, #-1                 // ends, or -1
+        mov     x10, #0
+1:      add     x11, x10, x3
+        cmp     x11, x20
+        b.hi    4f
+        mov     x12, #0
+2:      cmp     x12, x3
+        b.hs    5f
+        add     x13, x10, x12
+        ldrb    w14, [x19, x13]
+        sub     w15, w14, #'a'
+        cmp     w15, #25
+        b.hi    3f
+        sub     w14, w14, #32
+3:      ldrb    w15, [x2, x12]
+        cmp     w14, w15
+        b.ne    6f
+        add     x12, x12, #1
+        b       2b
+5:      add     x0, x10, x3
+6:      add     x10, x10, #1
+        b       1b
+4:      ret
+
 // px_conflict(): [ON CONFLICT ROLLBACK|ABORT|FAIL|IGNORE|REPLACE]. Only ABORT is what this
 // driver does.
 fn px_conflict
@@ -2331,6 +2415,10 @@ fn px_coldef
         stp     x23, x1, [sp, #-16]!
         bl      px_affinity
         str     x0, [x19, #CO_aff]
+        mov     x2, x0
+        ldp     x0, x1, [sp]
+        bl      px_szest
+        str     x0, [x19, #CO_szest]
         ldp     x0, x1, [sp], #16
         lit     x2, x3, "INTEGER"
         bl      memieq

@@ -486,3 +486,81 @@ select * from posts where user_id = 7 order by created_at
 select id from posts where id >= 495 order by id
 SQL
 }
+
+qs_fixture_joins() { # Laravel-shaped tables with foreign keys, a pivot table, and two small tables
+    # whose keys repeat and go NULL
+    rm -f "$QS_DB" "$QS_DB-journal"
+    qs3 "CREATE TABLE users (id integer primary key autoincrement, name varchar(255) not null, email varchar(255) not null, created_at datetime);
+         CREATE UNIQUE INDEX users_email_unique ON users (email);
+         CREATE TABLE posts (id integer primary key autoincrement, user_id integer not null, title varchar(255), score integer, created_at datetime);
+         CREATE INDEX posts_user_id_index ON posts (user_id);
+         CREATE TABLE tags (id integer primary key autoincrement, name varchar(255));
+         CREATE TABLE post_tag (post_id integer not null, tag_id integer not null);
+         CREATE INDEX post_tag_post_id_tag_id_index ON post_tag (post_id, tag_id);
+         CREATE TABLE comments (id integer primary key, post_id int, body text);
+         CREATE TABLE t (id integer primary key, a int, b text);
+         CREATE TABLE m (id integer primary key, k text, v);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40)
+         INSERT INTO users (name, email, created_at) SELECT 'user ' || i, 'u' || ((i * 7) % 40) || '@example.com', datetime('2026-01-01', '+' || i || ' days') FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300)
+         INSERT INTO posts (user_id, title, score, created_at) SELECT (i * 31) % 40 + 1, 'post ' || i, i % 7, datetime('2026-02-01', '+' || i || ' hours') FROM n;
+         INSERT INTO tags (name) VALUES ('php'), ('asm'), ('sql'), ('arm');
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300)
+         INSERT INTO post_tag SELECT i, (i % 4) + 1 FROM n WHERE i % 3 != 0;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200)
+         INSERT INTO comments SELECT i, (i * 13) % 300 + 1, 'comment ' || i FROM n;
+         INSERT INTO t VALUES (1, 10, 'x'), (2, 20, 'y'), (3, 10, 'z'), (4, null, 'x');
+         INSERT INTO m VALUES (1, 'x', 1), (2, 'y', 2), (3, 'x', 3), (5, null, 5);"
+}
+
+test_sql_select_joins_find_the_rows_sqlite_finds() {
+    qs_fixture_joins
+    qs_same <<'SQL'
+select users.id, posts.id from users join posts on posts.user_id = users.id limit 12
+select users.id, posts.id from posts join users on users.id = posts.user_id limit 12
+select users.id, posts.id from users, posts where posts.user_id = users.id limit 12
+select users.id, posts.id from users cross join posts on posts.user_id = users.id limit 12
+select users.id, posts.id from users left join posts on posts.user_id = users.id limit 12
+select users.id, posts.id from users join posts on posts.user_id = users.id where users.id = 3
+select users.id, posts.id from users join posts on posts.user_id = users.id where posts.id = 3
+select users.id, posts.id from users join posts on posts.user_id = users.id order by users.id limit 12
+select users.id, posts.id from users join posts on posts.user_id = users.id where users.email = 'u7@example.com'
+select users.name, posts.title from users join posts on posts.user_id = users.id where posts.title = 'post 17'
+select users.id, posts.id from users join posts on posts.user_id = users.id and posts.score = 3 limit 10
+select users.id, posts.id from users join posts on posts.user_id = users.id where users.id in (3, 5) and posts.score > 2
+select tags.name, post_tag.post_id from tags join post_tag on post_tag.tag_id = tags.id where post_tag.post_id in (1, 2, 4, 5)
+select u.id, p.id, c.id from users u join posts p on p.user_id = u.id join comments c on c.post_id = p.id limit 15
+select u.id, p.id, c.id from comments c join posts p on p.id = c.post_id join users u on u.id = p.user_id limit 15
+select p.id, t.name from posts p join post_tag pt on pt.post_id = p.id join tags t on t.id = pt.tag_id where p.user_id = 5
+select a.id, b.id, c.id from t a join t b on a.id = b.id join t c on c.id = a.id where a.id = 2
+select x.id, y.id from t x, t y where x.a = y.a and x.id < y.id
+select count(*) from t, m, users
+select count(*) from posts p1 join posts p2 on p1.user_id = p2.user_id
+select users.id, count(posts.id) from users left join posts on posts.user_id = users.id group by users.id limit 10
+select distinct users.id from users join posts on posts.user_id = users.id where posts.score = 6 limit 10
+select * from t left join m on t.b = m.k
+select * from t left join m on t.b = m.k where m.v is null
+select * from t left join m on t.b = m.k and m.v > 1
+select * from t, m where t.b = m.k order by t.id, m.id
+select t.id from t, m
+SQL
+}
+
+test_sql_select_join_columns_resolve_like_sqlite() {
+    qs_fixture_joins
+    qs_same <<'SQL'
+select * from t join m using (id)
+select * from t natural join m
+select id from t join m using (id)
+select t.*, m.v from t join m on m.id = t.id
+select m.*, t.a from t join m using (id)
+select "users".*, "posts"."title" from "users" inner join "posts" on "users"."id" = "posts"."user_id" where "posts"."score" = 6 limit 5
+select "posts".* from "posts" inner join "users" on "users"."id" = "posts"."user_id" where "users"."email" = 'u14@example.com'
+select "tags".*, "post_tag"."post_id" as "pivot_post_id", "post_tag"."tag_id" as "pivot_tag_id" from "tags" inner join "post_tag" on "tags"."id" = "post_tag"."tag_id" where "post_tag"."post_id" = 4
+select id from t, m
+select nope.id from t
+select t.nope from t
+select * from t join m using (nope)
+select * from t natural join m on t.id = m.id
+SQL
+}

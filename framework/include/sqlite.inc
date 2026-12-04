@@ -117,7 +117,8 @@
         .set CO_dval, 40                // 3 CURRENT_DATE, 4 CURRENT_TIME
         .set CO_coll, 72                // 0 BINARY, 1 another collation
         .set CO_isint, 80               // 1 if the declared type is exactly INTEGER
-        .set CO_SIZE, 88
+        .set CO_szest, 88               // its width as the planner guesses it, an integer's 1
+        .set CO_SIZE, 96
 
 // An index
         .set IX_name, 0
@@ -226,7 +227,7 @@
         .set FI_cur, 208                // its cursors, and the execution they were made for
         .set FI_icur, 216
         .set FI_gen, 224
-        .set FI_state, 232
+        .set FI_pos, 232                // its loop's place in QX_ord
         .set FI_pn, 240                 // running: the seeks to make, how many
         .set FI_pv, 248
         .set FI_pi, 256                 // the one being read
