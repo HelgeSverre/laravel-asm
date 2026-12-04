@@ -591,7 +591,7 @@ fn al_rename
         sub     x28, x27, x0
         cmp     x28, #0
         csel    x28, x28, xzr, gt
-        ldr     x9, [x19, #ST_alen]
+        ldr     x9, [x19, #ST_anlen]
         add     x0, x9, x28
         add     x0, x0, #17
         bl      arena_alloc

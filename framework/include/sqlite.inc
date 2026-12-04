@@ -290,7 +290,7 @@
         .set ST_pset, 576               // 1: name = value, 0: name(value) or name alone
         .set ST_alter, 584              // ALTER TABLE: AL_*; ST_name is the table
         .set ST_aname, 592              // RENAME: the new name, unquoted
-        .set ST_alen, 600
+        .set ST_anlen, 600              // its length
         .set ST_aquote, 608             // 1 if the new name was written quoted
         .set ST_aold, 616               // RENAME COLUMN, DROP COLUMN: the column, unquoted
         .set ST_aolen, 624
