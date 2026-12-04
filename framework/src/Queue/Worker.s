@@ -927,6 +927,7 @@ fn worker_run
         blr     x9                      //     $job->handle();
         la      x9, catch_pc            // }
         str     xzr, [x9]
+        bl      db_request_end          // a transaction the job left open is rolled back
         la      x9, queue_reserved_fd   // done: delete it
         ldr     x0, [x9]
         la      x1, cur_name
@@ -940,6 +941,7 @@ fn worker_run
         b       .Lran
 .Lcaught:                               // catch: sp and x29 are back, x0 is the status
         bti     j
+        bl      db_request_end
         bl      worker_exception
         b       .Lfailed
 .Lno_class:

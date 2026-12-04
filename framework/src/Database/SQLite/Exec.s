@@ -2,7 +2,8 @@
 //
 // Running a statement: db_statement() takes SQL text and its bindings, as PDO's prepare() and
 // execute() do, and runs it as one transaction. A SELECT reads under SHARED; everything else
-// takes RESERVED and commits.
+// takes RESERVED and commits. Inside an explicit transaction (Txn.s) it is one statement of that
+// transaction instead, and BEGIN, COMMIT and the savepoint statements go to Txn.s.
 //
 // Statements are prepared once per worker: parsed (Parser.s), their names resolved against the
 // schema and an access path chosen, then kept in a cache keyed by the SQL text. The cache is
@@ -236,7 +237,11 @@ fn db_statement
         stp     x4, x5, [x9]
         bl      ex_reads
         mov     x19, x0
-        eor     x0, x19, #TX_WRITE
+        cbnz    x19, 0f
+        bl      tx_control              // BEGIN, COMMIT, ROLLBACK, SAVEPOINT, RELEASE (Txn.s)
+        mov     x21, #0
+        cbnz    x0, 8f
+0:      eor     x0, x19, #TX_WRITE
         bl      sq_begin
         bl      sc_check
         la      x9, ex_sql

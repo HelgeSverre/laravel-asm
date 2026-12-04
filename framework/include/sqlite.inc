@@ -179,7 +179,7 @@
         .set ST_alias, 232              // FROM t AS alias
         .set ST_alen, 240
         .set ST_nvals, 248              // INSERT: values per row
-        .set ST_SIZE, 256
+        .set ST_SIZE, 768
         .set AC_SCAN, 0
         .set AC_ROWID, 1                // rowid = key
         .set AC_INDEX, 2                // the index's first ST_anks columns = keys
@@ -190,6 +190,20 @@
         .set RC_nlen, 16
         .set RC_alias, 24
         .set RC_SIZE, 32
+
+// Transactions, savepoints, PRAGMA, ALTER TABLE and the INSERT clauses (statement fields 512-760,
+// statement kinds 20-39; Txn.s, Pragma.s, Alter.s and Upsert.s)
+        .set SK_BEGIN, 20
+        .set SK_COMMIT, 21              // COMMIT and END
+        .set SK_ROLLBACK, 22            // ROLLBACK [TO name]
+        .set SK_SAVEPOINT, 23
+        .set SK_RELEASE, 24
+        .set SK_PRAGMA, 25
+        .set SK_ALTER, 26
+        .set ST_txmode, 512             // BEGIN: 0 DEFERRED, 1 IMMEDIATE, 2 EXCLUSIVE
+        .set ST_spname, 520             // SAVEPOINT, RELEASE, ROLLBACK TO: the savepoint's name
+        .set ST_splen, 528
+        .set ST_rbto, 536               // ROLLBACK: 1 for ROLLBACK TO
 
 // UPDATE assignment: (column name, its length, expression, slot)
         .set AS_name, 0

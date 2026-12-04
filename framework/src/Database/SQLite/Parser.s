@@ -1640,7 +1640,7 @@ fn px_statement
         bl      px_create_index
         b       8f
 5:      accept  "DROP"
-        cbz     x0, 7f
+        cbz     x0, 6f
         mov     x9, #SK_DROP_TABLE
         accept  "TABLE"
         cbnz    x0, 51f
@@ -1657,6 +1657,9 @@ fn px_statement
 53:     mov     x0, x19
         bl      px_table
         b       8f
+6:      mov     x0, x19                 // BEGIN, COMMIT, ROLLBACK, SAVEPOINT, RELEASE, PRAGMA, ALTER
+        bl      px_statement_more
+        cbnz    x0, 8f
 7:      bl      px_syntax
 8:      bl      px_end
         la      x9, px_nparam
