@@ -69,7 +69,8 @@ rs_qual:        .skip 16                // the name that may qualify its columns
         .balign 16
 pl_eq:          .skip 8 * (SQ_MAXCOL + 1)
 st_tab:         .skip STE_SIZE * ST_SLOTS
-ex_row:         .skip SV_SIZE * 2 * (SQ_MAXCOL + 1)    // then excluded.* (Upsert.s), at UP_XBASE
+ex_row:         .skip SV_SIZE * QX_MAXSLOT     // a table's row from 0, then excluded.* (Upsert.s) at
+                                                // UP_XBASE; Query.s places its tables after both
 ex_out:         .skip SV_SIZE * SQ_MAXCOL
 ex_kv:          .skip SV_SIZE * (SQ_MAXIDXCOL + 1)
 ex_key:         .skip EX_KEYMAX
@@ -182,7 +183,8 @@ fn st_prepare
 // Running a statement
 // ---------------------------------------------------------------------------------------------
 
-// ex_reads(x0 sql, x1 len) -> x0 = 1 if the statement is a SELECT, which needs only SHARED
+// ex_reads(x0 sql, x1 len) -> x0 = 1 if the statement is a SELECT, which needs only SHARED: it
+// begins with SELECT, or with a WITH clause that a SELECT follows (ex_reads_with)
 leaf ex_reads
 1:      cbz     x1, 8f
         ldrb    w9, [x0]
@@ -195,14 +197,14 @@ leaf ex_reads
         sub     x1, x1, #1
         b       1b
 3:      cmp     x1, #6
-        b.lo    8f
+        b.lo    .Lrd_with
         lit     x10, x11, "select"
         mov     x12, #0
 4:      ldrb    w9, [x0, x12]
         orr     w9, w9, #0x20
         ldrb    w13, [x10, x12]
         cmp     w9, w13
-        b.ne    8f
+        b.ne    .Lrd_with
         add     x12, x12, #1
         cmp     x12, #6
         b.lo    4b
@@ -222,6 +224,152 @@ leaf ex_reads
         ret
 8:      mov     x0, #0
         ret
+.Lrd_with:
+        cmp     x1, #5                  // "with" and at least the character after it
+        b.lo    8b
+        ldr     w9, [x0]
+        orr     w9, w9, #0x20202020
+        movz    w10, #0x6977            // "wi"
+        movk    w10, #0x6874, lsl #16   // "th"
+        cmp     w9, w10
+        b.ne    8b
+        ldrb    w9, [x0, #4]            // "without" is not WITH
+        cmp     w9, #'_'
+        b.eq    8b
+        sub     w10, w9, #'0'
+        cmp     w10, #9
+        b.ls    8b
+        orr     w9, w9, #0x20
+        sub     w10, w9, #'a'
+        cmp     w10, #25
+        b.ls    8b
+        add     x0, x0, #4
+        sub     x1, x1, #4
+        b       ex_reads_with
+
+// ex_reads_with(x0 p, x1 n) -> x0 = 1 if the text after WITH goes on, past its tables, with
+// SELECT or VALUES; 0 at INSERT, REPLACE, UPDATE, DELETE or the end. Only words outside every
+// parenthesis count; quoted names, strings and comments are stepped over.
+leaf ex_reads_with
+        mov     x10, #0                 // depth
+1:      cbz     x1, 8f
+        ldrb    w9, [x0]
+        cmp     w9, #'('
+        b.ne    2f
+        add     x10, x10, #1
+        b       6f
+2:      cmp     w9, #')'
+        b.ne    3f
+        sub     x10, x10, #1
+        b       6f
+3:      mov     w11, w9                 // a quote closes with itself, [ with ]
+        cmp     w9, #0x27
+        b.eq    31f
+        cmp     w9, #'"'
+        b.eq    31f
+        cmp     w9, #'`'
+        b.eq    31f
+        mov     w11, #']'
+        cmp     w9, #'['
+        b.ne    4f
+31:     add     x0, x0, #1
+        sub     x1, x1, #1
+32:     cbz     x1, 8f
+        ldrb    w9, [x0]
+        cmp     w9, w11
+        b.eq    6f
+        add     x0, x0, #1
+        sub     x1, x1, #1
+        b       32b
+4:      cmp     x1, #2                  // -- to the end of the line, /* to */
+        b.lo    5f
+        ldrb    w12, [x0, #1]
+        cmp     w9, #'-'
+        b.ne    42f
+        cmp     w12, #'-'
+        b.ne    5f
+41:     cbz     x1, 8f
+        ldrb    w9, [x0]
+        cmp     w9, #'\n'
+        b.eq    6f
+        add     x0, x0, #1
+        sub     x1, x1, #1
+        b       41b
+42:     cmp     w9, #'/'
+        b.ne    5f
+        cmp     w12, #'*'
+        b.ne    5f
+        add     x0, x0, #2
+        sub     x1, x1, #2
+43:     cmp     x1, #2
+        b.lo    8f
+        ldrb    w9, [x0]
+        ldrb    w12, [x0, #1]
+        add     x0, x0, #1
+        sub     x1, x1, #1
+        cmp     w9, #'*'
+        b.ne    43b
+        cmp     w12, #'/'
+        b.ne    43b
+        b       6f
+5:      cbnz    x10, 6f                 // a word outside the parentheses: its first seven
+        cmp     w9, #'_'                // bytes, folded, as one number
+        b.eq    50f
+        orr     w12, w9, #0x20
+        sub     w12, w12, #'a'
+        cmp     w12, #25
+        b.hi    6f
+50:     mov     x11, #0
+        mov     x12, #0                 // its length
+51:     ldrb    w9, [x0, x12]
+        orr     w13, w9, #0x20
+        sub     w14, w13, #'a'
+        cmp     w14, #25
+        b.ls    52f
+        sub     w14, w9, #'0'
+        cmp     w14, #9
+        b.ls    52f
+        cmp     w9, #'_'
+        b.ne    53f
+52:     cmp     x12, #7
+        b.hs    54f
+        lsl     x15, x12, #3
+        and     x13, x13, #0xff
+        lsl     x13, x13, x15
+        orr     x11, x11, x13
+        b       55f
+54:     mov     x11, #-1                // longer than any of them
+55:     add     x12, x12, #1
+        cmp     x12, x1
+        b.lo    51b
+53:     add     x0, x0, x12
+        sub     x1, x1, x12
+        ldr     x13, =0x7463656c6573    // select
+        cmp     x11, x13
+        b.eq    7f
+        ldr     x13, =0x7365756c6176    // values
+        cmp     x11, x13
+        b.eq    7f
+        ldr     x13, =0x747265736e69    // insert
+        cmp     x11, x13
+        b.eq    8f
+        ldr     x13, =0x657461647075    // update
+        cmp     x11, x13
+        b.eq    8f
+        ldr     x13, =0x6574656c6564    // delete
+        cmp     x11, x13
+        b.eq    8f
+        ldr     x13, =0x6563616c706572  // replace
+        cmp     x11, x13
+        b.eq    8f
+        b       1b
+6:      add     x0, x0, #1
+        sub     x1, x1, #1
+        b       1b
+7:      mov     x0, #1
+        ret
+8:      mov     x0, #0
+        ret
 
 // db_statement(x0 sql, x1 len, x2 bindings, x3 count, x4 sink, x5 context) -> x0 = rows changed
 // (INSERT, UPDATE, DELETE), rows delivered (SELECT), or 0 (DDL). Bindings are values (SV_SIZE
@@ -236,8 +384,11 @@ fn db_statement
         stp     x2, x3, [x9]
         la      x9, ex_sink
         stp     x4, x5, [x9]
-        bl      ex_reads
+        bl      ex_reads                // x0, x1: the SQL, as this function received it
         mov     x19, x0
+        la      x9, dt_now              // 'now' is read once per statement
+        str     xzr, [x9]
+        bl      qx_begin                // Query.s: a new execution
         cbnz    x19, 0f
         bl      tx_control              // BEGIN, COMMIT, ROLLBACK, SAVEPOINT, RELEASE, PRAGMA (Txn.s)
         mov     x21, x1
@@ -276,7 +427,17 @@ fn db_statement
         b       5f
 4:      bl      ex_ddl
 5:      mov     x21, x0
-        la      x9, fk_count            // foreign key violations it left (Constraint.s)
+        ldr     x9, [x20, #ST_kind]     // changes() and total_changes()
+        sub     x9, x9, #SK_INSERT
+        cmp     x9, #(SK_DELETE - SK_INSERT)
+        b.hi    50f
+        la      x9, ex_changes
+        str     x21, [x9]
+        la      x9, ex_total_changes
+        ldr     x10, [x9]
+        add     x10, x10, x21
+        str     x10, [x9]
+50:     la      x9, fk_count            // foreign key violations it left (Constraint.s)
         ldr     x9, [x9]
         cbz     x9, 51f
         bl      fk_stmt_end
@@ -463,6 +624,7 @@ fn ex_mismatch
 fn ex_resolve
         save    x19, x20
         mov     x19, x0
+        bl      qx_reset
         la      x9, rs_tb
         str     xzr, [x9]
         ldr     x9, [x19, #ST_kind]
@@ -611,14 +773,32 @@ fn rs_colname
         ldp     x0, x1, [x9, #CO_name]
         ret_fn
 
-// rs_aff(x0 node) -> x0 = its affinity: a column's, or AFF_NONE for anything else
+// rs_aff(x0 node) -> x0 = its affinity (sqlite3ExprAffinity): a column's, a CAST's type's, the
+// operand's under COLLATE, a subquery's first column's; AFF_NONE for anything else
 leaf rs_aff
-        ldr     x9, [x0, #EX_op]
+1:      ldr     x9, [x0, #EX_op]
         cmp     x9, #EK_COL
-        b.ne    1f
-        ldr     x0, [x0, #EX_b]
+        b.eq    2f
+        cmp     x9, #EK_CAST
+        b.eq    2f
+        cmp     x9, #EK_COLLATE
+        b.ne    3f
+        ldr     x0, [x0, #EX_a]
+        b       1b
+2:      ldr     x0, [x0, #EX_b]
         ret
-1:      mov     x0, #AFF_NONE
+3:      cmp     x9, #EK_SUBQ
+        b.ne    4f
+        ldr     x0, [x0, #EX_a]         // the statement's first result column
+        ldr     x9, [x0, #ST_outer]     // a compound's: its last SELECT's (sqlite3's x.pSelect)
+        cbz     x9, 32f
+31:     mov     x0, x9
+        ldr     x9, [x0, #ST_compound]
+        cbnz    x9, 31b
+32:     ldr     x0, [x0, #ST_cols]
+        ldr     x0, [x0, #RC_expr]
+        b       1b
+4:      mov     x0, #AFF_NONE
         ret
 
 // rs_cmpaff(x0 left, x1 right) -> x0 = the affinity a comparison applies (sqlite3CompareAffinity):
@@ -643,21 +823,6 @@ fn rs_cmpaff
 9:      restore x19, x20
         ret_fn
 
-// rs_binary(x0 node): a column compared by this node must use BINARY, the only collation here
-fn rs_binary
-        ldr     x9, [x0, #EX_op]
-        cmp     x9, #EK_COL
-        b.ne    9f
-        ldr     x9, [x0, #EX_c]
-        cbnz    x9, 1f
-9:      ret_fn
-1:      lit     x0, x1, "this driver compares with the BINARY collation only, and a column of "
-        la      x9, rs_tb
-        ldr     x9, [x9]
-        ldp     x2, x3, [x9, #TB_name]
-        lit     x4, x5, " has another"
-        bl      ex_refuse3
-
 // rs_expr(x0 node): resolve every name in the expression
 fn rs_expr
         save    x19, x20
@@ -671,13 +836,16 @@ fn rs_expr
         cmp     x9, #EK_IS
         b.ne    2f
 1:      ldr     x0, [x19, #EX_a]
+        ldr     x1, [x19, #EX_b]
+        bl      qs_rowvalue             // Subquery.s: (SELECT a, b) is a row value
+        ldr     x0, [x19, #EX_a]
         bl      rs_expr
         ldr     x0, [x19, #EX_b]
         bl      rs_expr
         ldr     x0, [x19, #EX_a]
-        bl      rs_binary
-        ldr     x0, [x19, #EX_b]
-        bl      rs_binary
+        ldr     x1, [x19, #EX_b]
+        bl      rs_cmpcoll
+        str     x0, [x19, #EX_e]
         ldr     x0, [x19, #EX_a]
         ldr     x1, [x19, #EX_b]
         bl      rs_cmpaff
@@ -713,8 +881,6 @@ fn rs_expr
         b.ne    7f
         ldr     x0, [x19, #EX_a]
         bl      rs_expr
-        ldr     x0, [x19, #EX_a]
-        bl      rs_binary
         mov     x20, #0
 61:     ldr     x9, [x19, #EX_c]
         cmp     x20, x9
@@ -725,23 +891,35 @@ fn rs_expr
         add     x20, x20, #1
         b       61b
 62:     ldr     x0, [x19, #EX_a]
+        mov     x1, x0
+        bl      rs_cmpcoll
+        mov     x20, x0
+        ldr     x0, [x19, #EX_a]
         bl      rs_aff
+        orr     x0, x0, x20, lsl #8     // affinity | collation << 8
         str     x0, [x19, #EX_e]
         b       9f
-7:      cmp     x9, #EK_COUNT
+7:      cmp     x9, #EK_ARITH
+        b.lo    71f
+        mov     x0, x19                 // everything from EK_ARITH on: Func.s
+        bl      fx_resolve
+        b       9f
+71:     cmp     x9, #EK_COUNT
         b.ne    9f
-        lit     x0, x1, "misuse of aggregate: count()"
-        mov     x2, #0
-        mov     x3, #0
-        mov     x4, #0
-        mov     x5, #0
-        bl      ex_fail3
+        mov     x0, x19                 // count(*): Query.s
+        bl      qx_resolve_agg
 9:      restore x21, x22
         restore x19, x20
         ret_fn
 
 .Lrs_name:
-        ldr     x9, [x19, #EX_c]        // table.column: the table must be ours
+        la      x9, qx_curq             // inside a SELECT Query.s resolves
+        ldr     x9, [x9]
+        cbz     x9, 0f
+        mov     x0, x19
+        bl      qx_resolve_name
+        b       9b
+0:      ldr     x9, [x19, #EX_c]        // table.column: the table must be ours
         cbz     x9, 1f
         la      x10, rs_tb
         ldr     x10, [x10]
@@ -831,6 +1009,16 @@ fn rs_select
         save    x21, x22
         save    x23, x24
         mov     x19, x0
+        ldr     x9, [x19, #ST_complex]  // past one table: Query.s
+        cbnz    x9, 01f
+        bl      qx_wants                // and ORDER BY, IN and ranges, which it reads by index
+        cbnz    x0, 01f
+        mov     x0, x19
+        b       0f
+01:     mov     x0, x19
+        bl      qx_resolve_top
+        b       .Lrsel_done
+0:
         mov     x20, #0                 // the table
         ldr     x9, [x19, #ST_name]
         cbz     x9, 1f
@@ -925,6 +1113,7 @@ fn rs_select
         bl      rs_noscope
 81:     mov     x0, x19
         bl      ex_plan
+.Lrsel_done:
         restore x23, x24
         restore x21, x22
         restore x19, x20
@@ -986,7 +1175,8 @@ fn rs_order
 5:      mov     x0, x22
         bl      rs_expr
 6:      ldr     x0, [x21]
-        bl      rs_binary
+        mov     x1, x0
+        bl      rs_cmpcoll              // a collation this driver knows
         add     x20, x20, #1
         b       1b
 9:      restore x23, x24
@@ -1248,6 +1438,8 @@ fn pl_walk
         ldr     x9, [x19, #EX_c]
         cmp     x9, #CMP_EQ
         b.ne    9f
+        ldr     x9, [x19, #EX_e]        // an index is in BINARY order
+        cbnz    x9, 9f
         ldr     x0, [x19, #EX_a]
         ldr     x1, [x19, #EX_b]
         bl      pl_try
@@ -1728,13 +1920,15 @@ fn ex_rowids
 // Expressions
 // ---------------------------------------------------------------------------------------------
 
-// ex_compare(x0 a, x1 b, x2 affinity) -> x0 = -1, 0 or 1. Neither is NULL. The affinity applies
-// to copies, as the VDBE's comparison opcodes restore their operands: numeric affinity to TEXT
-// operands, TEXT affinity to numbers when the other operand is TEXT.
+// ex_compare(x0 a, x1 b, x2 affinity, x3 collation) -> x0 = -1, 0 or 1. Neither is NULL. The
+// affinity applies to copies, as the VDBE's comparison opcodes restore their operands: numeric
+// affinity to TEXT operands, TEXT affinity to numbers when the other operand is TEXT. Two TEXTs
+// compare by the collation.
 fn ex_compare
         save    x19, x20
         sub     sp, sp, #64
         mov     x19, x2
+        mov     x20, x3
         svcopy  sp, x0
         add     x9, sp, #32
         svcopy  x9, x1
@@ -1773,7 +1967,8 @@ fn ex_compare
         bl      sv_textify
 5:      mov     x0, sp
         add     x1, sp, #32
-        bl      sv_cmp
+        mov     x2, x20
+        bl      sv_cmp_coll
         add     sp, sp, #64
         restore x19, x20
         ret_fn
@@ -1811,12 +2006,16 @@ fn ex_eval
         b.eq    .Lev_neg
         cmp     x9, #EK_IS
         b.eq    .Lev_is
-        lit     x0, x1, "misuse of aggregate: count()"
-        mov     x2, #0
-        mov     x3, #0
-        mov     x4, #0
-        mov     x5, #0
-        bl      ex_fail3
+        cmp     x9, #EK_ARITH
+        b.lo    1f
+        mov     x0, x19                 // everything from EK_ARITH on: Func.s
+        mov     x1, x20
+        bl      fx_eval
+        b       .Lev_done
+1:      mov     x0, x19                 // count(*) and subqueries: Query.s
+        mov     x1, x20
+        bl      qx_eval_node
+        b       .Lev_done
 
 .Lev_col:
         ldr     x10, [x19, #EX_a]
@@ -1869,7 +2068,7 @@ fn ex_eval
         cbz     x9, .Lev_null
         mov     x0, x20
         mov     x1, sp
-        ldr     x2, [x19, #EX_d]
+        ldp     x2, x3, [x19, #EX_d]
         bl      ex_compare
         ldr     x9, [x19, #EX_c]
         cmp     x9, #CMP_NE
@@ -1914,7 +2113,7 @@ fn ex_eval
         cbz     x10, 2f
         mov     x0, x20
         mov     x1, sp
-        ldr     x2, [x19, #EX_d]
+        ldp     x2, x3, [x19, #EX_d]
         bl      ex_compare
         cmp     x0, #0
         cset    x0, eq
@@ -2010,6 +2209,8 @@ fn ex_eval
 2:      mov     x0, x20
         mov     x1, sp
         ldr     x2, [x19, #EX_e]
+        lsr     x3, x2, #8              // affinity | collation << 8
+        and     x2, x2, #0xff
         bl      ex_compare
         cbz     x0, 5f
 3:      add     x21, x21, #1
@@ -2315,9 +2516,15 @@ fn ex_sortcmp
         b.hs    8f
         ldr     x9, [x21, #ST_ncol]
         add     x23, x9, x22
+        ldr     x9, [x21, #ST_order]    // the term's collation, if it has one
+        lsl     x10, x22, #4
+        ldr     x0, [x9, x10]
+        bl      rs_coll
+        cmp     x0, #0
+        csel    x2, x0, xzr, gt
         add     x0, x19, x23, lsl #5
         add     x1, x20, x23, lsl #5
-        bl      sv_cmp
+        bl      sv_cmp_coll
         ldr     x9, [x21, #ST_order]
         add     x9, x9, x22, lsl #4
         ldr     x9, [x9, #8]
@@ -2430,6 +2637,11 @@ fn ex_select
         save    x19, x20
         save    x21, x22
         mov     x19, x0
+        ldr     x9, [x19, #ST_q]        // planned by Query.s
+        cbz     x9, 0f
+        bl      qx_select
+        b       .Lsel_ret
+0:
         la      x9, ex_nout
         str     xzr, [x9]
         la      x9, ex_stop
@@ -2515,6 +2727,7 @@ fn ex_select
         bl      ex_deliver
 9:      la      x9, ex_nout
         ldr     x0, [x9]
+.Lsel_ret:
         restore x21, x22
         restore x19, x20
         ret_fn

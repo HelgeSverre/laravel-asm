@@ -128,7 +128,8 @@
         .set CO_tlen, 96
         .set CO_dtext, 104              // the DEFAULT, as written (PRAGMA table_info)
         .set CO_dtlen, 112
-        .set CO_SIZE, 120
+        .set CO_szest, 120              // its width as the planner guesses it, an integer's 1
+        .set CO_SIZE, 128
         .set DK_EXPR, 5                 // CO_dkind: an expression, its node at CO_dval + SV_i
 
 // An index
@@ -191,10 +192,76 @@
         .set ST_alias, 232              // FROM t AS alias
         .set ST_alen, 240
         .set ST_nvals, 248              // INSERT: values per row
+        // 256-504: SELECT past one table read row by row (Grammar.s, Query.s)
+        .set ST_q, 256                  // the general executor's plan (QX_*), or 0
+        .set ST_distinct, 264           // SELECT DISTINCT
+        .set ST_ngroup, 272             // GROUP BY expressions: how many, the array
+        .set ST_group, 280
+        .set ST_having, 288
+        .set ST_nfrom, 296              // FROM items (FI_*), when there is more than one table,
+        .set ST_from, 304               // a join or a subquery; else ST_name and ST_alias
+        .set ST_compound, 312           // in a compound: the next SELECT, to the right
+        .set ST_cop, 320                // and the CP_* operator before this one
+        .set ST_complex, 328            // needs the general executor (set by the parser)
+        .set ST_outer, 336              // a compound: its first SELECT; the statement itself
+                                        // holds only ORDER BY and LIMIT (Compound.s)
+        .set ST_cte, 344                // a WITH table's SELECT, parsed again where it is used:
+                                        // the table (Grammar.s), whose column names it takes
         .set ST_SIZE, 768
+        .set CP_UNION, 1
+        .set CP_ALL, 2                  // UNION ALL
+        .set CP_INTERSECT, 3
+        .set CP_EXCEPT, 4
         .set AC_SCAN, 0
         .set AC_ROWID, 1                // rowid = key
         .set AC_INDEX, 2                // the index's first ST_anks columns = keys
+
+// A FROM item: Grammar.s parses the first five fields, Query.s resolves and plans the rest
+        .set FI_name, 0
+        .set FI_nlen, 8
+        .set FI_alias, 16
+        .set FI_alen, 24
+        .set FI_join, 32                // JT_*: how it joins the items before it
+        .set FI_on, 40
+        .set FI_using, 48               // USING (name, ...): (pointer, length) pairs, how many
+        .set FI_nusing, 56
+        .set FI_sub, 64                 // (SELECT ...) in place of a table
+        .set FI_table, 72
+        .set FI_base, 80                // its columns are ex_row slots base.., the rowid after them
+        .set FI_ncols, 88
+        .set FI_hide, 96                // a byte per column: 1 if USING or NATURAL folded it away
+        .set FI_access, 104             // AX_*: how its rows are found (Access.s)
+        .set FI_index, 112              // AX_INDEX: the index
+        .set FI_nkeys, 120              // leading columns (or the rowid) that = or IN fix
+        .set FI_keys, 128               // their terms: (term, side) pairs, side 2 for IN
+        .set FI_desc, 136               // reserved: read backwards
+        .set FI_lo, 144                 // a lower bound on the column after them: the term, or 0
+        .set FI_loinc, 152              // 1 if inclusive, + 2 if the column is the term's right side
+        .set FI_hi, 160                 // an upper bound, the same way
+        .set FI_hiinc, 168
+        .set FI_nfilt, 176              // terms tested on each of its rows
+        .set FI_filt, 184
+        .set FI_non, 192                // LEFT JOIN: the ON terms, which decide a match
+        .set FI_onc, 200
+        .set FI_cur, 208                // its cursors, and the execution they were made for
+        .set FI_icur, 216
+        .set FI_gen, 224
+        .set FI_pos, 232                // its loop's place in QX_ord
+        .set FI_pn, 240                 // running: the seeks to make, how many
+        .set FI_pv, 248
+        .set FI_pi, 256                 // the one being read
+        .set FI_sfields, 264            // index seeks: fields of each start key, and -1 to start
+        .set FI_stie, 272               // at the entries equal to it, 1 to start after them
+        .set FI_efields, 280            // fields of each end key, and 1 if the entries equal to
+        .set FI_eincl, 288              // it are in
+        .set FI_rlo, 296
+        .set FI_rhi, 304
+        .set FI_rflags, 312
+        .set FI_SIZE, 320
+        .set JT_INNER, 0
+        .set JT_LEFT, 1
+        .set JT_CROSS, 2
+        .set JT_NATURAL, 4              // or-ed in
 
 // Result column: (expression, name, name length, 1 if the name is an alias)
         .set RC_expr, 0
@@ -321,6 +388,34 @@
         .set EK_COUNT, 12               // count(*)
         .set EK_NAME, 13                // a, b: a column name, before it is resolved; c, d: qualifier
         .set EK_IS, 14                  // a, b; c: 1 for IS NOT; d: affinity
+        // 15-99: the expressions beyond the first subset (Grammar.s, Func.s, Query.s)
+        .set EK_ARITH, 15               // a, b; c: AR_*
+        .set EK_CONCAT, 16              // a || b
+        .set EK_CASE, 17                // a: the base or 0; b: (when, then) pairs; c: pairs; d: ELSE or 0
+        .set EK_CAST, 18                // a; b: the affinity
+        .set EK_COLLATE, 19             // a; b: COLL_*
+        .set EK_FUNC, 20                // a: the function (FN_*); b: arguments; c: how many
+        .set EK_BITOP, 21               // a, b; c: BIT_*
+        .set EK_BITNOT, 22              // a
+        .set EK_AGG, 23                 // a: the function; b, c: arguments; d: 1 for DISTINCT; e: its slot
+        .set EK_SUBQ, 24                // a: the statement; its first result column's value
+        .set EK_EXISTS, 25              // a: the statement
+        .set EK_INSUB, 26               // a; b: the statement; d: 1 for NOT IN; e: affinity
+        .set EK_STAR, 27                // * or t.* among result columns: a, b = t, or 0
+        .set QX_MAXSLOT, 2048           // ex_row: the columns of every table a statement reads
+        .set AR_ADD, 0
+        .set AR_SUB, 1
+        .set AR_MUL, 2
+        .set AR_DIV, 3
+        .set AR_MOD, 4
+        .set BIT_AND, 0
+        .set BIT_OR, 1
+        .set BIT_SHL, 2
+        .set BIT_SHR, 3
+        .set COLL_BINARY, 0
+        .set COLL_NOCASE, 1
+        .set COLL_RTRIM, 2
+        .set COLL_OTHER, 3
         .set CMP_EQ, 0
         .set CMP_NE, 1
         .set CMP_LT, 2

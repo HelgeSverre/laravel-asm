@@ -322,6 +322,14 @@ leaf arena_top
         add     x0, x0, x10
         ret
 
+// arena_rewind(x0 p): give back everything allocated since arena_top() returned p
+leaf arena_rewind
+        la      x9, arena
+        sub     x10, x0, x9
+        la      x9, arena_used
+        str     x10, [x9]
+        ret
+
 leaf arena_reset
         la      x9, arena_used
         str     xzr, [x9]

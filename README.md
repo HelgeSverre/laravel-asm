@@ -750,7 +750,8 @@ The transaction calls count levels as Laravel does. The first `beginTransaction(
 
 | Statement      | Syntax                                                                                                   |
 | -------------- | -------------------------------------------------------------------------------------------------------- |
-| `SELECT`       | `SELECT [ALL] result, ... [FROM table [[AS] alias]] [WHERE expr] [ORDER BY expr [ASC \| DESC], ...] [LIMIT expr [OFFSET expr]]`, where a result is `*` or `expr [[AS] alias]`, and `LIMIT m, n` is also accepted |
+| `SELECT`       | `SELECT [ALL \| DISTINCT] result, ... [FROM item, ...] [WHERE expr] [GROUP BY expr, ... [HAVING expr]] [ORDER BY expr [ASC \| DESC], ...] [LIMIT expr [OFFSET expr]]`, where a result is `*`, `table.*` or `expr [[AS] alias]`, and `LIMIT m, n` is also accepted |
+| Compound       | `SELECT ... (UNION [ALL] \| INTERSECT \| EXCEPT) SELECT ... [ORDER BY ...] [LIMIT ...]`                |
 | `INSERT`       | `INSERT [OR action] INTO table [AS alias] [(column, ...)] source [ON CONFLICT ...]`, where the source is `VALUES (expr, ...), ...`, a `SELECT` or `DEFAULT VALUES`, and the action is `ABORT`, `FAIL`, `IGNORE`, `REPLACE` or `ROLLBACK`. `REPLACE INTO` is `INSERT OR REPLACE INTO`. See [Upserts](#upserts). |
 | `UPDATE`       | `UPDATE table SET column = expr, ... [WHERE expr]`                                                       |
 | `DELETE`       | `DELETE FROM table [WHERE expr]`                                                                         |
@@ -761,28 +762,35 @@ The transaction calls count levels as Laravel does. The first `beginTransaction(
 | Transactions   | `BEGIN [DEFERRED \| IMMEDIATE \| EXCLUSIVE] [TRANSACTION]`, `COMMIT` or `END [TRANSACTION]`, `ROLLBACK [TRANSACTION] [TO [SAVEPOINT] name]`, `SAVEPOINT name` and `RELEASE [SAVEPOINT] name`. See [Transactions](#transactions). |
 | `PRAGMA`       | `PRAGMA [main.]name [= value \| (value)]`: `foreign_keys`, `table_info(table)`, `index_list(table)` and `foreign_key_list(table)`, with the columns SQLite gives them. Any other pragma returns no rows, as SQLite does with a pragma it does not know. |
 
+A `FROM` item is a table or a `(SELECT ...)`, either with an optional alias. Items are joined by a comma, `[INNER] JOIN`, `LEFT [OUTER] JOIN` or `CROSS JOIN`, any of them `NATURAL`, with `ON expr` or `USING (column, ...)`. In a compound `SELECT`, the `ORDER BY` and `LIMIT` after the last `SELECT` apply to the whole result, and its `ORDER BY` names result columns: by number, by alias, or by the column a result column is.
+
+A `SELECT`, `INSERT`, `UPDATE` or `DELETE`, the `SELECT` of an `INSERT ... SELECT`, and any subquery, may begin with `WITH [RECURSIVE] name [(column, ...)] AS [[NOT] MATERIALIZED] (SELECT ...), ...`. Each such table can be used in `FROM`, by the statement and by the other tables of its `WITH`, as a `(SELECT ...)` there would be.
+
 Column constraints are `PRIMARY KEY [ASC|DESC] [AUTOINCREMENT]`, `NOT NULL`, `UNIQUE`, `CHECK (expr)`, `REFERENCES table [(column, ...)]` with its actions, and `DEFAULT` with a literal, `CURRENT_TIMESTAMP`, `CURRENT_DATE`, `CURRENT_TIME` or an expression in parentheses. Table constraints are `PRIMARY KEY (...)`, `UNIQUE (...)`, `CHECK (expr)` and `FOREIGN KEY (column, ...) REFERENCES ...`. Any constraint may be named with `CONSTRAINT name`. A column's declared type gives it an affinity by SQLite's rules. Names may be bare or quoted with `"`, `` ` `` or `[]`, and a table may be written as `main.table`.
 
 Expressions are made of:
 
 - column names, optionally qualified by the table or its alias, and `rowid`, `oid` and `_rowid_`;
-- the parameters `?` and `?NNN`, and integer, real, string, blob (`x'...'`), `NULL`, `TRUE` and `FALSE` literals;
-- unary `-` and `+`;
+- the parameters `?` and `?NNN`; integer (decimal, or hexadecimal as `0x...`), real, string, blob (`x'...'`), `NULL`, `TRUE` and `FALSE` literals; and `CURRENT_TIMESTAMP`, `CURRENT_DATE` and `CURRENT_TIME`;
+- unary `-`, `+` and `~`, the arithmetic operators `+`, `-`, `*`, `/` and `%`, concatenation with `||`, and the bitwise operators `&`, `|`, `<<` and `>>`;
 - the comparisons `=`, `==`, `!=`, `<>`, `<`, `<=`, `>` and `>=`;
 - `IS [NOT]`, `IS [NOT] NULL`, `ISNULL`, `NOTNULL` and `NOT NULL`;
-- `[NOT] IN (...)`, `[NOT] LIKE ... [ESCAPE ...]` and `[NOT] BETWEEN ... AND ...`;
+- `[NOT] IN (...)`, `[NOT] IN (SELECT ...)`, `[NOT] LIKE ... [ESCAPE ...]` and `[NOT] BETWEEN ... AND ...`;
+- `CASE`, `CAST (expr AS type)`, and `expr COLLATE` with `BINARY`, `NOCASE` or `RTRIM`;
+- subqueries: `(SELECT ...)` for a value, and `[NOT] EXISTS (SELECT ...)`, either of which may read the columns of the query around it;
 - `AND`, `OR`, `NOT` and parentheses.
 
-`count(*)` is the only function. `ORDER BY` accepts expressions, result column aliases and result column numbers.
+The scalar functions are `abs`, `char`, `coalesce`, `concat`, `concat_ws`, `hex`, `ifnull`, `iif`, `instr`, `length`, `lower`, `ltrim`, `max` and `min` with two or more arguments, `nullif`, `octet_length`, `quote`, `random`, `replace`, `round`, `rtrim`, `sign`, `substr`, `substring`, `trim`, `typeof`, `unicode` and `upper`, as well as `changes`, `last_insert_rowid` and `total_changes`. The date and time functions `date`, `time`, `datetime`, `julianday`, `unixepoch` and `strftime` accept SQLite's time values and modifiers, so Laravel's `whereDate`, `whereYear`, `whereMonth`, `whereDay` and `whereTime` run; local time is UTC. The aggregate functions are `count(*)`, `count`, `sum`, `total`, `avg`, `min`, `max`, `group_concat` and `string_agg`, with `DISTINCT`, and they type their results as SQLite does, down to `integer overflow` from `sum`. `ORDER BY` and `GROUP BY` accept expressions, result column aliases and result column numbers.
 
 Values are compared as SQLite compares them:
 
 - A column's type affinity is applied to the other side of a comparison, so `id = '5'` finds row 5.
 - A comparison with `NULL` is unknown rather than false.
-- Text compares byte by byte, which is the `BINARY` collation.
+- Text compares by the collation of a `COLLATE` clause or of the column: `BINARY`, byte by byte, which is the default, `NOCASE` or `RTRIM`.
+- Integer arithmetic stays integer until it would overflow, and is then real. Division by zero is `NULL`.
 - `LIKE` ignores case for ASCII letters only.
 
-Errors are SQLite's, for example `no such column: nmae`, `near "group": syntax error` or `1st ORDER BY term out of range - should be between 1 and 3`.
+Errors are SQLite's, for example `no such column: nmae`, `ambiguous column name: id`, `misuse of aggregate function count()`, `sub-select returns 2 columns - expected 1` or `1st ORDER BY term out of range - should be between 1 and 3`.
 
 #### Constraints and Foreign Keys
 
@@ -828,7 +836,7 @@ Views and triggers are not rewritten. An `ALTER TABLE` that SQLite would carry i
 - `OR REPLACE` deletes the rows that hold a conflicting key, running their foreign key actions, then writes the new row. A `NULL` for a `NOT NULL` column takes the column's default instead. The deleted rows are not counted as changes.
 - `OR ABORT`, the default, undoes the whole statement. `OR FAIL` keeps the rows written before the failing one. `OR ROLLBACK` also rolls back the transaction the statement is in.
 - `ON CONFLICT (columns) DO NOTHING` or `DO UPDATE SET column = expr, ... [WHERE expr]` names the rowid, the primary key or a `UNIQUE` index by its columns. A clause with no columns covers every constraint that no earlier clause names. Clauses may follow one another, and each conflict is handled by the first clause that names it.
-- In `DO UPDATE`, `excluded.column` is the value the new row would have had, and a column, or one qualified by the table's name or its `AS` alias, is the row already there. A `DO UPDATE` counts as a change but does not set the last insert rowid.
+- In `DO UPDATE`, and in its subqueries, `excluded.column` is the value the new row would have had, and a column, or one qualified by the table's name or its `AS` alias, is the row already there. A `DO UPDATE` counts as a change but does not set the last insert rowid.
 - `INSERT ... SELECT` reads every row of the `SELECT` before it writes the first, so a table can be copied into itself. As in SQLite, such a `SELECT` needs a `WHERE` clause, if only `WHERE true`, before `ON CONFLICT`, or `ON` is read as part of a join.
 - `DEFAULT VALUES` writes a row of defaults.
 
@@ -836,13 +844,25 @@ Views and triggers are not rewritten. An `ALTER TABLE` that SQLite would carry i
 
 #### Query Planning
 
-A statement is parsed into a tree, and a tree-walking executor runs it. The planner looks at the terms of the `WHERE` clause that are joined by `AND` and compare a column with a constant or a parameter using `=`. From them it picks one access path:
+A statement is parsed into a tree, and a tree-walking executor runs it. There are two executors.
+
+`INSERT`, `UPDATE`, `DELETE`, and a `SELECT` of one table that needs nothing of the second, take the first. It looks at the terms of the `WHERE` clause that are joined by `AND` and compare a column with a constant or a parameter using `=`. From them it picks one access path:
 
 - `id = ?`, or the same test on any other name for the rowid, is a single seek in the table's b-tree.
 - Equalities on the leading columns of an index are a seek in that index, followed by a lookup of each matching row by its rowid. When several indexes qualify, the one with the most leading columns covered is used. `where('email', $email)` uses `users_email_unique` this way.
 - Anything else is a scan of the table in rowid order.
 
-The whole `WHERE` clause is then evaluated against each row that the access path produces. For `ORDER BY`, the rows are sorted in memory with a stable merge sort, unless the order requested is the rowid order a scan already produces. `LIMIT` and `OFFSET` are applied last; when no sort is needed, the scan stops as soon as the limit is reached. `count(*)` without a `WHERE` clause adds up the cell counts of the table's leaf pages and decodes no rows.
+The whole `WHERE` clause is then evaluated against each row that the access path produces. `LIMIT` and `OFFSET` are applied last, and the scan stops as soon as the limit is reached. `count(*)` without a `WHERE` clause adds up the cell counts of the table's leaf pages and decodes no rows. `User::find()` and `User::all()` run this way.
+
+Every other `SELECT` goes to the general executor: joins, aggregates, `GROUP BY`, `DISTINCT`, subqueries, compound `SELECT`s, and a `SELECT` of one table with `ORDER BY`, or with an `IN` list or a range among the `AND`-ed terms of its `WHERE`. Its plans follow SQLite's own planner, `where.c` as it plans without `sqlite_stat1`, so rows come out in the order `sqlite3` gives them:
+
+- Each `FROM` item is read whichever way SQLite's cost estimates find cheapest: a scan of the table, a scan of an index that holds every column the query reads, rowid seeks for `=`, `IN` and ranges, or index seeks for `=` and `IN` on the index's leading columns followed by a range on the next one. A row an index finds is read by its rowid, and every term is still tested on it.
+- The order of a join's loops is chosen by the same estimates, over every order of up to six items. An item after a `LEFT JOIN` or `CROSS JOIN` stays after the items before it. An inner item is read by a seek when a term compares one of its columns with a column of an outer item.
+- A term is tested as soon as every table it reads has a row. A `LEFT JOIN` item with no matching row gives a row of `NULL`s.
+- An `ORDER BY` that the chosen rowid or index order already satisfies needs no sort, and `LIMIT` then stops the scan early. Other sorts are done in memory with a stable merge sort.
+- Groups are found by hashing their `GROUP BY` values, and come out in the order of those values.
+- A subquery that reads no column of the query around it runs once per statement. A correlated one runs for each outer row, with that row's values as constants, so the `exists` of Laravel's `whereHas()` and the count of `withCount()` are an index seek per outer row. The values of `IN (SELECT ...)` are sorted once, and can drive rowid and index seeks the way an `IN` list does. A subquery in `FROM`, or a `WITH` table, is computed once where it is used and then read like a table; it is not merged into the outer query, as SQLite's query flattener would merge it.
+- A compound of `UNION ALL` alone, without `ORDER BY`, passes its rows straight through. Any other compound gathers its rows first: `UNION`, `INTERSECT` and `EXCEPT` sort them by every column and drop duplicates, as SQLite's temporary indexes do.
 
 #### Indexes
 
@@ -899,10 +919,10 @@ The first lock is taken as a single statement takes it, waiting up to five secon
 
 #### Limitations
 
-- The SQL is the subset described above. Joins, subqueries, `GROUP BY`, `HAVING`, `DISTINCT`, compound `SELECT`s, `CASE`, `CAST`, `COLLATE`, arithmetic and `||`, functions other than `count(*)`, views, triggers, `RETURNING`, `UPDATE OR ...` and `SET (a, b) = ...` are refused with SQLite's error for them, such as `near "group": syntax error` or `no such function: upper`.
+- The SQL is the subset described above. A `WITH` table whose `SELECT` uses itself, `VALUES` as a query, `RIGHT` and `FULL` joins, window functions, `FILTER`, row values, `GLOB`, `REGEXP`, `IS DISTINCT FROM`, `INDEXED BY`, the functions not listed above (such as `printf`, `format` and the JSON functions), collations other than `BINARY`, `NOCASE` and `RTRIM`, views, triggers, `RETURNING`, `UPDATE OR ...` and `SET (a, b) = ...` are refused, with SQLite's error where it has one, such as `near "values": syntax error` or `no such function: printf`, and otherwise with a message that names what this driver does not do.
+- Where SQLite would merge a subquery in `FROM` into the outer query, build an automatic index for a join, or infer `a.x = c.x` from `a.x = b.x AND b.x = c.x`, the general executor does not, and rows whose order the statement leaves open may then come out in another order than SQLite's. Indexes are read forwards only, so `ORDER BY ... DESC` is a sort in memory.
 - In assembly, the query builder is the set of calls in the first table. `where()` compares one string field for equality, and there is no general chain of `where`, `orderBy` and `limit` calls. `db:query` accepts the whole subset.
 - `save()` writes every field and `updated_at`, rather than only the attributes that changed.
-- Only `=` selects an index. Ranges, `IN` lists and `ORDER BY` do not use one, and every sort is done in memory.
 - A table is read-only to the driver when it has triggers, `STRICT`, `ON CONFLICT` clauses in its definition other than `ABORT`, a `CHECK` or `DEFAULT` expression the driver cannot evaluate, collations other than `BINARY`, or an index that is partial, on an expression, `DESC`, or in another collation. Writes to such a table are refused with a `500`, for example `this driver cannot write to users because of a trigger`, while reads still work. Tables `WITHOUT ROWID`, tables with generated columns, virtual tables and definitions the parser cannot read cannot be used at all.
 - Databases in WAL mode are refused (run `PRAGMA journal_mode=DELETE` to convert one), and databases with `auto_vacuum` enabled are read-only.
 - The flat-file driver does not enforce unique indexes.
@@ -935,6 +955,8 @@ This runs the whole suite against SQLite. The three tests that edit `users.db` b
 
 `tests/Feature/SqlTest.sh` sends the same statements to `db:query` and to `sqlite3` on one database file and requires the same rows. The statements cover `WHERE` combinations, comparisons across types, `IN`, `LIKE` and `ESCAPE`, `IS NULL`, `BETWEEN`, `ORDER BY` on several columns in both directions, `LIMIT` and `OFFSET`, `count(*)`, bindings, and the error messages. The file also writes through indexes from both the application and `sqlite3`, compares the rows an index finds with those of a full scan (`INDEXED BY` against `NOT INDEXED`), and checks with `EXPLAIN QUERY PLAN` that `sqlite3` uses the indexes the application maintains. It covers unique indexes, overflow pages, tables whose columns are in another order, and the statement cache across a schema change.
 
+`tests/Feature/SqlSelectTest.sh` does the same for the general executor: expressions and their types, the functions, collations, dates and times, aggregates, `GROUP BY`, `HAVING` and `DISTINCT`, joins of each kind in the row order `sqlite3` gives, plans that seek by rowid or index for `IN` and ranges and skip the sort, subqueries of each kind, also inside `UPDATE` and `DELETE`, compound `SELECT`s, `WITH`, and the error messages for all of these.
+
 `tests/Feature/SqliteTest.sh` covers the file format: 20,000 inserts to a b-tree three levels deep, deletes spread across thousands of pages, a 512-byte-page database grown four levels deep and emptied again, `sqlite3` and the application writing at the same time, a `sqlite3` write between two requests to the same worker, a database file deleted or replaced under a running worker, and hot journals left by a killed `sqlite3` and by a killed application.
 
 `TransactionTest.sh`, `ConstraintTest.sh`, `AlterTest.sh` and `UpsertTest.sh` run each script through `db:query` on one copy of a database and through `sqlite3` on another, then require the two files to dump the same and to pass `PRAGMA integrity_check`. Error messages are compared with the ones `sqlite3` prints. They cover:
@@ -942,7 +964,7 @@ This runs the whole suite against SQLite. The three tests that edit `users.db` b
 - transactions and nested savepoints that are committed, rolled back and released, statements that fail inside them, and locking against a `sqlite3` process that holds a transaction open;
 - `CHECK` constraints, every foreign key action, deferred keys, the `PRAGMA`s, and `DB_FOREIGN_KEYS`;
 - the four `ALTER TABLE` forms, their restrictions, rows written before an `ADD COLUMN`, and a running application whose schema changes under it;
-- every `OR` action, `ON CONFLICT` clauses alone and in sequence, `excluded`, `INSERT ... SELECT`, `DEFAULT VALUES`, `REPLACE` running foreign key actions, and several processes upserting the same keys at once.
+- every `OR` action, `ON CONFLICT` clauses alone and in sequence, `excluded`, `DO UPDATE` and `DEFAULT` expressions with arithmetic, functions and subqueries, `INSERT ... SELECT`, `DEFAULT VALUES`, `REPLACE` running foreign key actions, and several processes upserting the same keys at once.
 
 `DbFacadeTest.sh` calls the example routes in `DirectoryController.s` and compares their JSON with what `sqlite3 -json` prints. It checks in the file what each transaction committed or took back, and that a lock is tried again and then given up on. On the flat-file driver it checks that both routes are a `500` that says why.
 
@@ -957,8 +979,18 @@ The driver lives in `framework/src/Database/SQLite/`:
 | `Index.s`      | Index b-trees and the index record format                                        |
 | `Value.s`      | Values, the record format, affinity and comparison                               |
 | `Parser.s`     | The tokenizer and the parser                                                     |
+| `Grammar.s`    | The parser's operators, function calls, `CASE`, `CAST`, `FROM` items, `GROUP BY`, compound `SELECT`s and `WITH` |
 | `Schema.s`     | Tables and indexes read from `sqlite_schema`, and overflow payloads              |
-| `Exec.s`       | Name resolution, the planner, the executor and the statement cache               |
+| `Exec.s`       | Name resolution, the first executor and its planner, and the statement cache     |
+| `Func.s`       | Arithmetic, collations and the scalar functions                                  |
+| `DateTime.s`   | The date and time functions                                                      |
+| `Query.s`      | Name resolution and planning for the general executor                            |
+| `Access.s`     | Rowid and index seeks, their costs, and the order of a join's loops               |
+| `Cursor.s`     | B-tree cursors for the general executor                                          |
+| `Select.s`     | The general executor's loops, `DISTINCT`, sorting and `LIMIT`                    |
+| `Aggregate.s`  | The aggregate functions and `GROUP BY`                                           |
+| `Subquery.s`   | Subqueries                                                                       |
+| `Compound.s`   | `UNION`, `UNION ALL`, `INTERSECT` and `EXCEPT`                                   |
 | `Write.s`      | `INSERT`, `UPDATE` and `DELETE`, constraints, `sqlite_sequence`, `CREATE` and `DROP` |
 | `Upsert.s`     | `INSERT OR ...`, `REPLACE`, `ON CONFLICT`, `INSERT ... SELECT` and `DEFAULT VALUES` |
 | `Constraint.s` | `CHECK` constraints, foreign keys and their actions                              |

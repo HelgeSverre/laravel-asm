@@ -166,6 +166,27 @@ test_upsert_insert_select_and_default_values() {
     up_same ""
 }
 
+test_upsert_expressions_do_what_sqlite3_does() {
+    local s
+    for s in "INSERT INTO k VALUES ('a', 5) ON CONFLICT (name) DO UPDATE SET n = n + 1" \
+        "INSERT INTO k VALUES ('a', 5), ('b', 7) ON CONFLICT (name) DO UPDATE SET n = excluded.n + n" \
+        "INSERT INTO k VALUES ('a', 5), ('c', 6) ON CONFLICT (name) DO UPDATE SET n = n * 2 WHERE excluded.n % 2 = 1 AND abs(n) < 10" \
+        "INSERT INTO k VALUES ('a', 5) ON CONFLICT (name) DO UPDATE SET n = (SELECT max(n) FROM k) * 10 + excluded.n" \
+        "INSERT INTO k VALUES ('a', 5) ON CONFLICT (name) DO UPDATE SET n = (SELECT max(j.n) FROM k AS j WHERE j.name > 'b'), name = excluded.name || upper('x')" \
+        "INSERT INTO k VALUES ('a', 5), ('c', 1) ON CONFLICT (name) DO UPDATE SET n = (SELECT group_concat(j.name || excluded.n) FROM k AS j WHERE j.n < excluded.n + n)" \
+        "INSERT INTO k VALUES ('a', 5) ON CONFLICT (name) DO UPDATE SET n = 0 WHERE EXISTS (SELECT 1 FROM k AS j WHERE j.n = excluded.n - 2)" \
+        "INSERT INTO k (name, n) SELECT name, n + 10 FROM k WHERE true ON CONFLICT (name) DO UPDATE SET n = excluded.n - n"; do
+        up_fresh "CREATE TABLE k (name TEXT PRIMARY KEY, n INT); INSERT INTO k VALUES ('a', 1), ('c', 3);"
+        up_changes "$s"
+    done
+    up_fresh "CREATE TABLE d (id INTEGER PRIMARY KEY, a INT DEFAULT (2 + 3), b TEXT DEFAULT ('x' || upper('y')),
+        c DEFAULT (abs(-4) * 2.5), e DEFAULT (CASE WHEN 1 < 2 THEN 'lt' END));"
+    up_same "INSERT INTO d (id) VALUES (1); INSERT INTO d DEFAULT VALUES; INSERT INTO d (a) VALUES (9)"
+    up_rows_same "SELECT id, a, b, c, e FROM d"
+    up_fresh "CREATE TABLE k (name TEXT PRIMARY KEY, n INT); INSERT INTO k VALUES ('a', 1);"
+    up_fails "INSERT INTO k VALUES ('a', 5) ON CONFLICT (name) DO UPDATE SET n = (SELECT excluded.zz)" "HY000]: General error: 1 no such column: excluded.zz"
+}
+
 test_upsert_errors_are_the_errors_sqlite3_gives() {
     up_fresh "$UP_T"
     up_fails "INSERT INTO t (a, d) VALUES ('x', 'n') ON CONFLICT (d) DO NOTHING" "HY000]: General error: 1 ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint"

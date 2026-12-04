@@ -168,7 +168,7 @@ fn px_insert_source
         stp     x9, x0, [x19, #ST_nrows]
         str     xzr, [x19, #ST_nvals]
         b       8f
-1:      accept  "SELECT"
+1:      bl      px_kw_select            // SELECT, or WITH ... SELECT (Grammar.s)
         cbz     x0, 9f
         mov     x0, #ST_SIZE
         bl      px_alloc
@@ -177,7 +177,7 @@ fn px_insert_source
         mov     x9, #1
         str     x9, [x19, #ST_ins]
         mov     x0, x20
-        bl      px_select
+        bl      px_select_with
 8:      mov     x0, #1
 9:      restore x19, x20
         ret_fn
