@@ -107,14 +107,16 @@ fn qs_resolve
         ldr     x9, [x19, #EX_op]
         cmp     x9, #EK_INSUB
         b.ne    9f
+        mov     x0, x20                 // of a compound, its last SELECT's column
+        bl      cq_last
+        ldr     x22, [x0, #ST_cols]
+        ldr     x22, [x22, #RC_expr]
         ldr     x0, [x19, #EX_a]
-        ldr     x1, [x20, #ST_cols]
-        ldr     x1, [x1, #RC_expr]
+        mov     x1, x22
         bl      rs_cmpcoll
         mov     x21, x0
         ldr     x0, [x19, #EX_a]
-        ldr     x1, [x20, #ST_cols]
-        ldr     x1, [x1, #RC_expr]
+        mov     x1, x22
         bl      rs_cmpaff
         orr     x0, x0, x21, lsl #8     // affinity | collation << 8
         str     x0, [x19, #EX_e]
@@ -391,6 +393,11 @@ fn qs_forget
         save    x21, x22
         mov     x19, x0
         mov     x20, #0
+        ldr     x9, [x19, #QX_stmt]
+        ldr     x9, [x9, #ST_outer]
+        cbz     x9, 1f
+        bl      cq_forget               // a compound's SELECTs
+        b       9f
 1:      ldr     x9, [x19, #QX_nfrom]
         cmp     x20, x9
         b.hs    9f

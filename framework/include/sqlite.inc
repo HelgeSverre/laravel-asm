@@ -188,11 +188,16 @@
         .set ST_having, 288
         .set ST_nfrom, 296              // FROM items (FI_*), when there is more than one table,
         .set ST_from, 304               // a join or a subquery; else ST_name and ST_alias
-        .set ST_compound, 312           // UNION [ALL], INTERSECT, EXCEPT: the SELECT on the right
-        .set ST_cop, 320                // CP_* operator joining it
+        .set ST_compound, 312           // in a compound: the next SELECT, to the right
+        .set ST_cop, 320                // and the CP_* operator before this one
         .set ST_complex, 328            // needs the general executor (set by the parser)
-        .set ST_outer, 336              // a compound's leftmost SELECT, which holds ORDER BY and LIMIT
+        .set ST_outer, 336              // a compound: its first SELECT; the statement itself
+                                        // holds only ORDER BY and LIMIT (Compound.s)
         .set ST_SIZE, 768
+        .set CP_UNION, 1
+        .set CP_ALL, 2                  // UNION ALL
+        .set CP_INTERSECT, 3
+        .set CP_EXCEPT, 4
         .set AC_SCAN, 0
         .set AC_ROWID, 1                // rowid = key
         .set AC_INDEX, 2                // the index's first ST_anks columns = keys

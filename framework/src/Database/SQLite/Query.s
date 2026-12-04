@@ -153,11 +153,31 @@ fn qx_range_error
         mov     x21, x2
         mov     x22, x3
         bl      px_err_start
+        mov     x1, x0
+        mov     x0, x19
+        bl      qx_ordinal
+        mov     w9, #' '
+        strb    w9, [x0], #1
+        mov     x1, x20
+        mov     x2, x21
+        bl      sq_append
+        lit     x1, x2, " BY term out of range - should be between 1 and "
+        bl      sq_append
         mov     x23, x0
-        add     x0, x19, #1
+        mov     x0, x22
         mov     x1, x23
         bl      u64_to_dec
-        add     x23, x23, x0
+        add     x0, x23, x0
+        bl      px_err_end
+
+// qx_ordinal(x0 term, from 0, x1 cursor) -> x0 = the cursor past "1st", "2nd", "11th", ...
+fn qx_ordinal
+        save    x19, x20
+        mov     x19, x0
+        mov     x20, x1
+        add     x0, x19, #1
+        bl      u64_to_dec
+        add     x20, x20, x0
         add     x9, x19, #1
         mov     x10, #10
         udiv    x11, x9, x10
@@ -171,21 +191,10 @@ fn qx_range_error
         la      x9, qx_ordinals
         add     x9, x9, x12, lsl #1
         ldrh    w10, [x9]
-        strh    w10, [x23], #2
-        mov     w9, #' '
-        strb    w9, [x23], #1
-        mov     x0, x23
-        mov     x1, x20
-        mov     x2, x21
-        bl      sq_append
-        lit     x1, x2, " BY term out of range - should be between 1 and "
-        bl      sq_append
-        mov     x23, x0
-        mov     x0, x22
-        mov     x1, x23
-        bl      u64_to_dec
-        add     x0, x23, x0
-        bl      px_err_end
+        strh    w10, [x20], #2
+        mov     x0, x20
+        restore x19, x20
+        ret_fn
 
 // qx_slots(x0 n) -> x0 = the first of n new ex_row slots
 fn qx_slots
@@ -584,7 +593,12 @@ fn qx_fi_type
         mov     x1, #COLL_BINARY
         b       9f
 2:      ldr     x9, [x0, #FI_sub]       // a subquery's column: its expression's
-        ldr     x9, [x9, #ST_cols]
+        ldr     x10, [x9, #ST_outer]
+        cbz     x10, 3f
+        mov     x0, x9                  // a compound's: Compound.s
+        bl      cq_coltype
+        b       9f
+3:      ldr     x9, [x9, #ST_cols]
         mov     x10, #RC_SIZE
         madd    x9, x1, x10, x9
         ldr     x19, [x9, #RC_expr]
@@ -1509,7 +1523,11 @@ fn qx_and
 
 // qx_resolve_select(x0 stmt, x1 the enclosing SELECT or 0) -> x0 = its plan (QX)
 fn qx_resolve_select
-        save    x19, x20
+        ldr     x9, [x0, #ST_outer]     // UNION, INTERSECT, EXCEPT: Compound.s
+        cbz     x9, 0f
+        bl      cq_resolve
+        ret_fn
+0:      save    x19, x20
         save    x21, x22
         save    x23, x24
         save    x25, x26
@@ -1674,6 +1692,36 @@ fn qx_resolve_select
 .Lrq_having:
         lit     x0, x1, "HAVING clause on a non-aggregate query"
         bl      qx_fail
+
+// qx_limits(x0 stmt): LIMIT and OFFSET, where no name is in scope and no aggregate allowed
+fn qx_limits
+        save    x19, x20
+        save    x21, x22
+        mov     x19, x0
+        la      x9, qx_curq
+        ldr     x20, [x9]
+        str     xzr, [x9]
+        la      x9, qx_aggok
+        ldr     x21, [x9]
+        str     xzr, [x9]
+        la      x9, qx_aggmsg
+        ldr     x22, [x9]
+        str     xzr, [x9]
+        ldr     x0, [x19, #ST_limit]
+        cbz     x0, 1f
+        bl      rs_noscope
+1:      ldr     x0, [x19, #ST_offset]
+        cbz     x0, 2f
+        bl      rs_noscope
+2:      la      x9, qx_curq
+        str     x20, [x9]
+        la      x9, qx_aggok
+        str     x21, [x9]
+        la      x9, qx_aggmsg
+        str     x22, [x9]
+        restore x21, x22
+        restore x19, x20
+        ret_fn
 
 // qx_group(x0 SELECT): GROUP BY terms. A whole number is a result column (from 1); anything
 // else an expression, where a result column's alias may stand for a column; no aggregates.

@@ -628,6 +628,121 @@ fn px_subselect
         restore x19, x20
         ret_fn
 
+// px_select(x0 stmt): a SELECT, after the keyword, or a compound: SELECT ... (UNION [ALL] |
+// INTERSECT | EXCEPT) SELECT ... [ORDER BY ...] [LIMIT ...]. The statement becomes the compound
+// (ST_outer: its first SELECT, the rest chained by ST_compound) and takes the last SELECT's
+// ORDER BY and LIMIT, which are the whole compound's.
+fn px_select
+        save    x19, x20
+        save    x21, x22
+        save    x23, x24
+        mov     x19, x0
+        bl      px_oneselect
+        bl      px_compound_op
+        cbz     x0, 9f
+        mov     x21, x0
+        mov     x0, #ST_SIZE            // the first SELECT moves out of the statement
+        bl      px_alloc
+        mov     x20, x0
+        mov     x1, x19
+        mov     x2, #ST_SIZE
+        bl      memcpy
+        mov     x0, x19
+        mov     w1, #0
+        mov     x2, #ST_SIZE
+        bl      memset
+        mov     x9, #SK_SELECT
+        str     x9, [x19, #ST_kind]
+        mov     x9, #1
+        str     x9, [x19, #ST_complex]
+        str     x20, [x19, #ST_outer]
+        ldr     x9, [x20, #ST_star]     // its result columns, until they are resolved
+        str     x9, [x19, #ST_star]
+        ldp     x9, x10, [x20, #ST_ncol]
+        stp     x9, x10, [x19, #ST_ncol]
+        bl      px_cplx_note
+1:      ldr     x9, [x20, #ST_norder]   // only the last SELECT may have them
+        cbnz    x9, .Lps_order
+        ldr     x9, [x20, #ST_limit]
+        cbnz    x9, .Lps_limit
+        expect  "SELECT"
+        mov     x0, #ST_SIZE
+        bl      px_alloc
+        str     x0, [x20, #ST_compound]
+        mov     x20, x0
+        str     x21, [x20, #ST_cop]
+        bl      px_oneselect
+        bl      px_compound_op
+        mov     x21, x0
+        cbnz    x21, 1b
+        ldp     x9, x10, [x20, #ST_norder]
+        stp     x9, x10, [x19, #ST_norder]
+        stp     xzr, xzr, [x20, #ST_norder]
+        ldp     x9, x10, [x20, #ST_limit]
+        stp     x9, x10, [x19, #ST_limit]
+        stp     xzr, xzr, [x20, #ST_limit]
+9:      restore x23, x24
+        restore x21, x22
+        restore x19, x20
+        ret_fn
+.Lps_order:     // "ORDER BY clause should come after UNION not before"
+        lit     x22, x23, "ORDER BY"
+        b       1f
+.Lps_limit:
+        lit     x22, x23, "LIMIT"
+1:      bl      px_err_start
+        mov     x1, x22
+        mov     x2, x23
+        bl      sq_append
+        lit     x1, x2, " clause should come after "
+        bl      sq_append
+        mov     x22, x0
+        mov     x0, x21
+        bl      px_compound_name
+        mov     x2, x1
+        mov     x1, x0
+        mov     x0, x22
+        bl      sq_append
+        lit     x1, x2, " not before"
+        bl      sq_append
+        bl      px_err_end
+
+// px_compound_op() -> x0 = CP_* for the operator at the cursor, consumed, or 0
+fn px_compound_op
+        accept  "UNION"
+        cbz     x0, 1f
+        accept  "ALL"
+        cmp     x0, #0
+        mov     x9, #CP_UNION
+        mov     x10, #CP_ALL
+        csel    x0, x10, x9, ne
+        ret_fn
+1:      accept  "INTERSECT"
+        cbz     x0, 2f
+        mov     x0, #CP_INTERSECT
+        ret_fn
+2:      accept  "EXCEPT"
+        cbz     x0, 9f
+        mov     x0, #CP_EXCEPT
+9:      ret_fn
+
+// px_compound_name(x0 CP_*) -> x0, x1 = the operator as sqlite3 names it in messages
+fn px_compound_name
+        cmp     x0, #CP_ALL
+        b.ne    1f
+        lit     x0, x1, "UNION ALL"
+        ret_fn
+1:      cmp     x0, #CP_INTERSECT
+        b.ne    2f
+        lit     x0, x1, "INTERSECT"
+        ret_fn
+2:      cmp     x0, #CP_EXCEPT
+        b.ne    3f
+        lit     x0, x1, "EXCEPT"
+        ret_fn
+3:      lit     x0, x1, "UNION"
+        ret_fn
+
 // px_subquery() -> x0 = (SELECT ...) as a scalar subquery, after the "("
 fn px_subquery
         save    x19, x20

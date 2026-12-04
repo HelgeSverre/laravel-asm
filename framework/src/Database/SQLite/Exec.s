@@ -628,7 +628,12 @@ leaf rs_aff
 3:      cmp     x9, #EK_SUBQ
         b.ne    4f
         ldr     x0, [x0, #EX_a]         // the statement's first result column
-        ldr     x0, [x0, #ST_cols]
+        ldr     x9, [x0, #ST_outer]     // a compound's: its last SELECT's (sqlite3's x.pSelect)
+        cbz     x9, 32f
+31:     mov     x0, x9
+        ldr     x9, [x0, #ST_compound]
+        cbnz    x9, 31b
+32:     ldr     x0, [x0, #ST_cols]
         ldr     x0, [x0, #RC_expr]
         b       1b
 4:      mov     x0, #AFF_NONE

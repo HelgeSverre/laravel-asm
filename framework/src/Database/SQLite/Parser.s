@@ -1723,9 +1723,10 @@ fn px_table
 1:      restore x19, x20
         ret_fn
 
+// px_oneselect(x0 stmt): one SELECT, after the keyword (px_select: a compound of them)
 // SELECT [ALL] (* | result [[AS] alias], ...) [FROM table [[AS] alias]] [WHERE expr]
 //        [ORDER BY expr [ASC|DESC], ...] [LIMIT expr [(OFFSET | ,) expr]]
-fn px_select
+fn px_oneselect
         save    x19, x20
         save    x21, x22
         save    x23, x24

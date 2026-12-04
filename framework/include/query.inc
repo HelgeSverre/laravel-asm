@@ -56,7 +56,9 @@
         .set QX_terms, 392              // WHERE's and inner joins' ON terms, AND split: array,
         .set QX_nterms, 400             // how many, capacity
         .set QX_tcap, 408
-        .set QX_SIZE, 416
+        .set QX_cord, 416               // a compound: the result column each ORDER BY term sorts by
+        .set QX_caff, 424               // and each column's affinity, as a subquery in FROM
+        .set QX_SIZE, 432
 
 // A hash set: entries chained per bucket
         .set HS_buckets, 0

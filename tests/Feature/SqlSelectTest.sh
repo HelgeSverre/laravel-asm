@@ -698,5 +698,80 @@ update t set a = a + (select sum(a) from t t2 where t2.id <= t.id) ;; select * f
 update m set v = (select count(*) from t where t.b = m.k) where exists (select 1 from t where t.b = m.k) ;; select * from m
 delete from t where id = (select 1, 2) ;; select * from t
 delete from t where id in (select id from m where m.id = t.nope) ;; select * from t
+delete from t where id in (select id from m except select 1) ;; select * from t
+update t set a = (select max(v) from m union all select 0 order by 1 desc limit 1) ;; select * from t
+delete from t where exists (select 1 from m where m.id = t.id union all select 1 from m where m.k = t.b) ;; select * from t
+update t set a = (select count(*) from (select id from t t2 where t2.id < t.id union all select id from m where m.id < t.id)) ;; select * from t
+delete from posts where user_id in (select id from users where id < 5 union select user_id from posts where score = 6) ;; select count(*), sum(id) from posts
+SQL
+}
+
+test_sql_select_compounds_give_what_sqlite_gives() {
+    qs_fixture_joins
+    qs_same <<'SQL'
+select 2 union select 1 union all select 0
+select 1 intersect select 1
+select 1 except select 1
+select a from t union select v from m
+select a from t union all select v from m
+select a from t intersect select v from m
+select a from t except select v from m
+select b from t except select k from m
+select id, a from t union all select id, v from m order by 2 desc, 1 desc
+select id, a as x from t union select id, v from m order by x desc
+select id, a from t union select id, v from m order by v
+select id, a from t union select id, v from m order by t.a
+select id from t union select id from m limit 3 offset 2
+select id from t union all select id from m limit 2, 3
+select id from t union all select id from m order by id desc limit 3
+select a from t union all select v from m limit 1 offset 7
+select null union select 1 union select 'a' union select x'01' union select 2.5
+select 1 union select 1.0
+select 2.0 intersect select 2
+select 'X' union select 'x' collate nocase
+select 'b' union all select 'B' union all select 'a' order by 1 collate nocase
+select a, count(*) from t group by a union all select k, count(*) from m group by k
+select * from t union all select * from m order by 3, 1
+select id, b from t union select id, k from m order by "b" desc, "id"
+select 1 union select 2 union select 3 except select 2
+select 'a' union select 'b' except select 'a' union all select 'c' intersect select 'c'
+select 1 a, 2 b union select 3 b, 4 a order by b
+select u.id from users u where u.id < 3 union select p.id from posts p where p.id < 3 order by p.id
+select count(*) from (select id from t union select id from m)
+select * from (select id, a from t union all select id, v from m) where a > 5
+select x from (select a x from t union all select v from m) where x = '10'
+select x = 10 from (select b x from t union all select 5)
+select * from (select 1 a union all select 2) a join (select 2 b union all select 3) b on a.a = b.b
+select * from t where id in (select id from m union select 4)
+select * from t where id not in (select id from m except select 1)
+select 1 in (select '1' union select 2)
+select '1' in (select 1 union select '2')
+select * from t where a = (select v from m where v > 2 union select 10 order by 1 desc limit 1)
+select id, exists (select 1 from m where m.id = t.id union all select 1 from m where m.k = t.b) from t
+select u.id, (select count(*) from (select id from posts where user_id = u.id union all select id from comments where post_id = u.id)) c from users u order by c desc, u.id limit 5
+select * from (select * from "users" where "id" < 3) union select * from (select * from "users" where "id" > 38) order by "name" desc
+select * from (select * from "users" where "id" < 3) union all select * from (select * from "users" where "id" > 38) order by "name" asc limit 3
+select count(*) as aggregate from (select * from (select * from "users" where "id" < 3) union select * from (select * from "users" where "id" < 5)) as "temp_table"
+select * from (select "id", "name" from "users" where "id" < 4 order by "name" desc limit 2) union select * from (select "id", "name" from "users" where "id" > 38) order by "id" desc
+SQL
+}
+
+test_sql_select_compound_errors_match_sqlite() {
+    qs_fixture_joins
+    qs_same <<'SQL'
+select id from t union select id, v from m
+select id from t union all select id, v from m
+select id from t intersect select id, v from m
+select id from t except select id, v from m
+select id from t union select nope from m
+select id from t order by id union select id from m
+select id from t limit 1 union select id from m
+select id, a from t union select id, v from m order by 3
+select id, a from t union select id, v from m order by 0
+select 1, 2 union select 3, 4 order by nope, 3
+select id, a from t union select id, v from m order by id + 1
+select 1 union select 2 order by 1 collate foo
+select (select 1, 2 union select 3, 4)
+select * from t where id = (select 1, 2 union select 3, 4)
 SQL
 }

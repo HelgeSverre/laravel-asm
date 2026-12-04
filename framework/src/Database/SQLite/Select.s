@@ -63,7 +63,9 @@ fn qx_run
         cmp     x0, #0
         csel    x0, x0, xzr, gt
         str     x0, [x19, #QX_offset]
-1:      str     xzr, [x19, #QX_groups]
+1:      ldr     x9, [x20, #ST_outer]    // UNION, INTERSECT, EXCEPT: Compound.s
+        cbnz    x9, 10f
+        str     xzr, [x19, #QX_groups]
         str     xzr, [x19, #QX_glist]
         str     xzr, [x19, #QX_gn]
         str     xzr, [x19, #QX_gcap]
@@ -102,6 +104,9 @@ fn qx_run
         restore x21, x22
         restore x19, x20
         ret_fn
+10:     mov     x0, x19
+        bl      cq_run
+        b       9b
 
 // qx_loop(x0 SELECT, x1 level): every row of FROM item `level` the terms placed there accept,
 // and for each the loops inside it
