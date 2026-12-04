@@ -5,7 +5,7 @@ FROM --platform=linux/arm64 alpine:3.20 AS build
 RUN apk add --no-cache binutils make
 WORKDIR /src
 COPY . .
-RUN make -s && strip -o /armtisan build/armtisan \
+RUN make -s -j"$(nproc)" && strip -o /armtisan build/armtisan \
  && mkdir -p /app/storage/database /app/storage/framework/sessions /app/storage/framework/cache /app/storage/logs \
  && cd /app && /armtisan migrate:fresh --seed
 

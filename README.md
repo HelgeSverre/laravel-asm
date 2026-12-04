@@ -8,7 +8,7 @@
 <img src="https://img.shields.io/badge/language-AArch64%20assembly-0091bd?style=flat-square" alt="language: AArch64 assembly">
 <img src="https://img.shields.io/badge/libc-none-lightgrey?style=flat-square" alt="libc: none">
 <img src="https://img.shields.io/badge/runtime-none-lightgrey?style=flat-square" alt="runtime: none">
-<img src="https://img.shields.io/badge/build-95%20ms-success?style=flat-square" alt="build: 95 ms">
+<img src="https://img.shields.io/badge/build-155%20ms-success?style=flat-square" alt="build: 155 ms">
 <a href="https://github.com/HelgeSverre/laravel-asm/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/HelgeSverre/laravel-asm/tests.yml?branch=main&style=flat-square&label=tests" alt="tests"></a>
 <img src="https://img.shields.io/badge/%2Fup-2.5%C3%97%20Laravel%20Rust-ff2d20?style=flat-square" alt="/up: 2.5× Laravel Rust">
 <img src="https://img.shields.io/badge/instructions-32%20bits%20each-ff2d20?style=flat-square" alt="instructions: 32 bits each">
@@ -36,7 +36,7 @@
 <tr><td><code>GET /api/users/1</code>, flat file</td><td>🏆 <b>122,919 req/s</b></td><td>—</td><td>—</td><td>—</td></tr>
 <tr><td><code>GET /api/users/1</code>, SQLite*</td><td>🏆 <b>84,441 req/s</b></td><td>19,287 req/s</td><td>9,140 req/s</td><td>959 req/s</td></tr>
 <tr><td>Peak memory</td><td>🏆 <b>2.0 MiB</b></td><td>31.6 MiB</td><td>13.4 MiB</td><td>138.2 MiB</td></tr>
-<tr><td>Docker image</td><td>🏆 <b>879 KB</b></td><td>195 MB</td><td>182 MB</td><td>1.01 GB</td></tr>
+<tr><td>Docker image</td><td>🏆 <b>761 KB</b></td><td>195 MB</td><td>182 MB</td><td>1.01 GB</td></tr>
 </table>
 
 <sub>One CPU and 1 GB per server, 64 keep-alive connections, median of three 15-second runs, on AWS Graviton4 (EC2 c8g.4xlarge).<br>* Every framework runs a SQL query against the same SQLite file. Rust, Go and PHP use the SQLite library; ours parses and runs the SQL with its own engine. <a href="#performance">Full benchmark</a> · Run it yourself: <code>./armtisan benchmark</code></sub>
@@ -81,10 +81,10 @@ We agree, so we removed the language. Laravel for AArch64 is a static Linux ELF 
 |                    | PHP                   | Rust                     | AArch64                                    |
 | ------------------ | --------------------- | ------------------------ | ------------------------------------------ |
 | Memory management  | Garbage collector     | Ownership and borrowing  | **A per-request arena, reset after each request** |
-| Cold build         | 27 s                  | 180.5 s                  | **95 ms**                                  |
-| Deployed artifact  | Interpreter and source | Compiled binary         | **453 KB static binary**, of which 36 KB is code |
+| Cold build         | 27 s                  | 180.5 s                  | **155 ms**                                 |
+| Deployed artifact  | Interpreter and source | Compiled binary         | **550 KB static binary**, of which 219 KB is code |
 
-<sub>PHP and Rust: median published Laravel Cloud build times. AArch64: a clean `make` in the dev container on an M2 Max. Most of the rest of the binary is Arm's instruction set, embedded so `armtisan explain` can decode all 4,429 encodings.</sub>
+<sub>PHP and Rust: median published Laravel Cloud build times. AArch64: a clean `make -j` in the dev container on an M2 Max (12 cores). Most of the rest of the binary is Arm's instruction set, embedded so `armtisan explain` can decode all 4,429 encodings.</sub>
 
 ---
 
@@ -1391,7 +1391,7 @@ On Graviton4, with the flat-file driver and one CPU, `POST /api/users`, which cr
 | Command                                                    | Description                                                         |
 | ---------------------------------------------------------- | ------------------------------------------------------------------- |
 | `./armtisan`, `./armtisan list`                            | List the commands the binary knows                                  |
-| `./armtisan build`                                         | Assemble and link `build/armtisan` (about 95 ms)                    |
+| `./armtisan build`                                         | Assemble and link `build/armtisan` (about 155 ms)                    |
 | `./armtisan serve`                                         | Start the server on [localhost:8000](http://localhost:8000)         |
 | `./armtisan migrate`, `migrate:fresh [--seed]`, `db:seed`  | Create, drop and seed the tables                                    |
 | `./armtisan db:query "select ..." [binding ...]`           | Run one SQL statement against the SQLite database (see [Running SQL](#running-sql)) |
@@ -1505,7 +1505,7 @@ The harness, its images and every raw number live in [`benchmarks/`](benchmarks/
 
 ## Deployment
 
-The repository includes a production `Dockerfile`. It builds and strips the binary, runs `migrate:fresh --seed` at build time and copies the result into an image that is `FROM scratch`. The whole image is 399 KB:
+The repository includes a production `Dockerfile`. It builds and strips the binary, runs `migrate:fresh --seed` at build time and copies the result into an image that is `FROM scratch`. The whole image is 757 KB:
 
 ```bash
 docker build --platform linux/arm64 -t laravel-asm .

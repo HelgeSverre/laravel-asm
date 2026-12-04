@@ -26,7 +26,7 @@ dev() {
 
 build() {
     ensure_image
-    dev "$IMAGE" make -s
+    dev "$IMAGE" sh -c 'make -s -j"$(nproc)"'    # nproc counts the container's CPUs (DEV_CPUSET)
 }
 
 stub() { # stub <kind> <Name>
