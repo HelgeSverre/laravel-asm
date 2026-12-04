@@ -46,7 +46,7 @@ ex_ordinals:    .ascii "thstndrd"
 
         .bss
         .balign 16
-        .global ex_sql, ex_binds, ex_stmt, ex_tb, ex_last, ex_stop, ex_row, ex_rvec, rs_tb
+        .global ex_sql, ex_binds, ex_stmt, ex_tb, ex_last, ex_stop, ex_row, ex_rvec, rs_tb, ex_sink
 ex_sql:         .skip 16                // the running statement's SQL, for error messages
 ex_binds:       .skip 16                // its bindings: values, count
 ex_sink:        .skip 16                // where its rows go: function, context
@@ -67,7 +67,7 @@ rs_qual:        .skip 16                // the name that may qualify its columns
         .balign 16
 pl_eq:          .skip 8 * (SQ_MAXCOL + 1)
 st_tab:         .skip STE_SIZE * ST_SLOTS
-ex_row:         .skip SV_SIZE * (SQ_MAXCOL + 1)
+ex_row:         .skip SV_SIZE * QX_MAXSLOT     // a table's row from 0; Query.s places joined tables after
 ex_out:         .skip SV_SIZE * SQ_MAXCOL
 ex_kv:          .skip SV_SIZE * (SQ_MAXIDXCOL + 1)
 ex_key:         .skip EX_KEYMAX
@@ -236,10 +236,7 @@ fn db_statement
         stp     x4, x5, [x9]
         la      x9, dt_now              // 'now' is read once per statement
         str     xzr, [x9]
-        la      x9, ex_gen              // a new execution: subqueries cached for an older one are stale
-        ldr     x10, [x9]
-        add     x10, x10, #1
-        str     x10, [x9]
+        bl      qx_begin                // Query.s: a new execution
         bl      ex_reads
         mov     x19, x0
         eor     x0, x19, #TX_WRITE
@@ -468,6 +465,7 @@ fn ex_mismatch
 fn ex_resolve
         save    x19, x20
         mov     x19, x0
+        bl      qx_reset
         la      x9, rs_tb
         str     xzr, [x9]
         ldr     x9, [x19, #ST_kind]
@@ -737,18 +735,20 @@ fn rs_expr
         b       9f
 71:     cmp     x9, #EK_COUNT
         b.ne    9f
-        lit     x0, x1, "misuse of aggregate: count()"
-        mov     x2, #0
-        mov     x3, #0
-        mov     x4, #0
-        mov     x5, #0
-        bl      ex_fail3
+        mov     x0, x19                 // count(*): Query.s
+        bl      qx_resolve_agg
 9:      restore x21, x22
         restore x19, x20
         ret_fn
 
 .Lrs_name:
-        ldr     x9, [x19, #EX_c]        // table.column: the table must be ours
+        la      x9, qx_curq             // inside a SELECT Query.s resolves
+        ldr     x9, [x9]
+        cbz     x9, 0f
+        mov     x0, x19
+        bl      qx_resolve_name
+        b       9b
+0:      ldr     x9, [x19, #EX_c]        // table.column: the table must be ours
         cbz     x9, 1f
         la      x10, rs_tb
         ldr     x10, [x10]
@@ -835,6 +835,11 @@ fn rs_select
         save    x21, x22
         save    x23, x24
         mov     x19, x0
+        ldr     x9, [x19, #ST_complex]  // past one table: Query.s
+        cbz     x9, 0f
+        bl      qx_resolve_top
+        b       .Lrsel_done
+0:
         mov     x20, #0                 // the table
         ldr     x9, [x19, #ST_name]
         cbz     x9, 1f
@@ -929,6 +934,7 @@ fn rs_select
         bl      rs_noscope
 81:     mov     x0, x19
         bl      ex_plan
+.Lrsel_done:
         restore x23, x24
         restore x21, x22
         restore x19, x20
@@ -1827,12 +1833,10 @@ fn ex_eval
         mov     x1, x20
         bl      fx_eval
         b       .Lev_done
-1:      lit     x0, x1, "misuse of aggregate: count()"
-        mov     x2, #0
-        mov     x3, #0
-        mov     x4, #0
-        mov     x5, #0
-        bl      ex_fail3
+1:      mov     x0, x19                 // count(*) and subqueries: Query.s
+        mov     x1, x20
+        bl      qx_eval_node
+        b       .Lev_done
 
 .Lev_col:
         ldr     x10, [x19, #EX_a]
@@ -2454,6 +2458,11 @@ fn ex_select
         save    x19, x20
         save    x21, x22
         mov     x19, x0
+        ldr     x9, [x19, #ST_q]        // planned by Query.s
+        cbz     x9, 0f
+        bl      qx_select
+        b       .Lsel_ret
+0:
         la      x9, ex_nout
         str     xzr, [x9]
         la      x9, ex_stop
@@ -2539,6 +2548,7 @@ fn ex_select
         bl      ex_deliver
 9:      la      x9, ex_nout
         ldr     x0, [x9]
+.Lsel_ret:
         restore x21, x22
         restore x19, x20
         ret_fn

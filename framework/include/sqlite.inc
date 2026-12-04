@@ -179,10 +179,69 @@
         .set ST_alias, 232              // FROM t AS alias
         .set ST_alen, 240
         .set ST_nvals, 248              // INSERT: values per row
-        .set ST_SIZE, 256
+        // 256-504: SELECT past one table read row by row (Grammar.s, Query.s)
+        .set ST_q, 256                  // the general executor's plan (QX_*), or 0
+        .set ST_distinct, 264           // SELECT DISTINCT
+        .set ST_ngroup, 272             // GROUP BY expressions: how many, the array
+        .set ST_group, 280
+        .set ST_having, 288
+        .set ST_nfrom, 296              // FROM items (FI_*), when there is more than one table,
+        .set ST_from, 304               // a join or a subquery; else ST_name and ST_alias
+        .set ST_compound, 312           // UNION [ALL], INTERSECT, EXCEPT: the SELECT on the right
+        .set ST_cop, 320                // CP_* operator joining it
+        .set ST_complex, 328            // needs the general executor (set by the parser)
+        .set ST_outer, 336              // a compound's leftmost SELECT, which holds ORDER BY and LIMIT
+        .set ST_SIZE, 768
         .set AC_SCAN, 0
         .set AC_ROWID, 1                // rowid = key
         .set AC_INDEX, 2                // the index's first ST_anks columns = keys
+
+// A FROM item: Grammar.s parses the first five fields, Query.s resolves and plans the rest
+        .set FI_name, 0
+        .set FI_nlen, 8
+        .set FI_alias, 16
+        .set FI_alen, 24
+        .set FI_join, 32                // JT_*: how it joins the items before it
+        .set FI_on, 40
+        .set FI_using, 48               // USING (name, ...): (pointer, length) pairs, how many
+        .set FI_nusing, 56
+        .set FI_sub, 64                 // (SELECT ...) in place of a table
+        .set FI_table, 72
+        .set FI_base, 80                // its columns are ex_row slots base.., the rowid after them
+        .set FI_ncols, 88
+        .set FI_hide, 96                // a byte per column: 1 if USING or NATURAL folded it away
+        .set FI_access, 104             // AX_*
+        .set FI_index, 112
+        .set FI_nkeys, 120              // equalities on the index's leading columns
+        .set FI_keys, 128
+        .set FI_in, 136                 // IN on the next index column, or on the rowid
+        .set FI_lo, 144                 // a range on the next index column, or on the rowid
+        .set FI_loinc, 152
+        .set FI_hi, 160
+        .set FI_hiinc, 168
+        .set FI_nfilt, 176              // terms tested on each of its rows
+        .set FI_filt, 184
+        .set FI_non, 192                // LEFT JOIN: the ON terms, which decide a match
+        .set FI_onc, 200
+        .set FI_cur, 208                // its cursors, and the execution they were made for
+        .set FI_icur, 216
+        .set FI_gen, 224
+        .set FI_state, 232              // running: 0 not started, 1 on a row, 2 done
+        .set FI_pn, 240                 // the keys to seek, one after the other
+        .set FI_pv, 248
+        .set FI_pi, 256
+        .set FI_lokey, 264
+        .set FI_lolen, 272
+        .set FI_hikey, 280
+        .set FI_hilen, 288
+        .set FI_rlo, 296
+        .set FI_rhi, 304
+        .set FI_rflags, 312
+        .set FI_SIZE, 320
+        .set JT_INNER, 0
+        .set JT_LEFT, 1
+        .set JT_CROSS, 2
+        .set JT_NATURAL, 4              // or-ed in
 
 // Result column: (expression, name, name length, 1 if the name is an alias)
         .set RC_expr, 0
@@ -233,6 +292,8 @@
         .set EK_SUBQ, 24                // a: the statement; its first result column's value
         .set EK_EXISTS, 25              // a: the statement
         .set EK_INSUB, 26               // a; b: the statement; d: 1 for NOT IN; e: affinity
+        .set EK_STAR, 27                // * or t.* among result columns: a, b = t, or 0
+        .set QX_MAXSLOT, 2048           // ex_row: the columns of every table a statement reads
         .set AR_ADD, 0
         .set AR_SUB, 1
         .set AR_MUL, 2

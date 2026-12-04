@@ -198,3 +198,156 @@ strftime('%H:%M:%S', "created_at") < cast(? as text)|12:00:00
 SQL
     assert_equals 2 "$(qs_rows 'select count(*) from "u" where strftime('"'%Y-%m-%d'"', "created_at") = cast(? as text)' 2024-01-31)"
 }
+
+qs_fixture_groups() { # duplicates, NULL keys, mixed types, a NOCASE column, a sum that overflows
+    rm -f "$QS_DB" "$QS_DB-journal"
+    qs3 "CREATE TABLE t (id integer primary key, a integer, b real, c text, e, g text);
+         INSERT INTO t VALUES (1, 10, 2.5, 'Hello', 'x', 'p'), (2, -3, NULL, 'world', 5, 'q'),
+             (3, NULL, 0.1, NULL, 2.5, 'p'), (4, 7, -1.75, '  12abc', '2024-03-15 10:20:30', NULL),
+             (5, 10, 2.5, 'hello', 1, 'q'), (6, 1, 1.0, '', 1.0, 'p');
+         CREATE TABLE empty (id integer primary key, x);
+         CREATE TABLE u (id integer primary key, name text collate nocase, created_at text, score integer);
+         INSERT INTO u VALUES (1, 'Alice', '2024-01-31 08:00:00', 5), (2, 'bob', '2024-02-29 23:59:59', 3),
+             (3, 'ALICE', '2023-12-31 00:00:00', 9), (4, 'Bob', NULL, NULL), (5, 'carol', '2024-02-01', 3);
+         CREATE TABLE big (id integer primary key, v integer);
+         INSERT INTO big VALUES (1, 9223372036854775807), (2, 1), (3, -5);
+         CREATE TABLE m (id integer primary key, k text, v);
+         INSERT INTO m VALUES (1, 'a', 1), (2, 'a', 1.0), (3, 'b', '1'), (4, 'b', NULL), (5, 'c', 'x'), (6, NULL, 2);"
+}
+
+test_sql_select_aggregates_follow_sqlite() {
+    qs_fixture_groups
+    qs_same <<'SQL'
+select count(*) from t
+select count(a), count(b), count(c), count(e), count(*) from t
+select sum(a), total(a), avg(a), min(a), max(a) from t
+select sum(b), total(b), avg(b), min(b), max(b) from t
+select sum(c), total(c), avg(c), min(c), max(c) from t
+select sum(e), total(e), avg(e), min(e), max(e), typeof(sum(e)) from t
+select group_concat(c), group_concat(c, '-'), group_concat(a, NULL), string_agg(c, ';') from t
+select count(*), sum(x), total(x), avg(x), min(x), max(x), group_concat(x), count(x) from empty
+select count(distinct a), sum(distinct a), avg(distinct a), group_concat(distinct a), count(distinct e) from t
+select sum(v) from big where id < 3
+select sum(v) from big where id > 1
+select total(v), avg(v) from big
+select typeof(avg(a)), typeof(total(a)), typeof(sum(a)), typeof(count(a)) from t
+select avg(1), total(1), sum(1), count(1), count(*), max(1)
+select sum(a) + 1, count(*) * 2, max(a) - min(a) from t
+select max(c), min(c), max(name), min(name) from t, u where t.id = u.id
+select count(distinct name), count(distinct name collate binary), count(distinct lower(name)) from u
+select max(name collate binary), min(name collate binary) from u
+select count(*) - count(score) from u
+select count(*) as aggregate from "t"
+select max("id") as aggregate from "t"
+select sum("score") as aggregate from "u" where "name" = 'alice'
+select avg("score") as aggregate from "u"
+SQL
+}
+
+test_sql_select_group_by_follows_sqlite() {
+    qs_fixture_groups
+    qs_same <<'SQL'
+select a, count(*) from t group by a
+select a, count(*) from t group by a order by a desc
+select g, count(*), sum(a), group_concat(id) from t group by g
+select g, count(*) from t group by 1
+select g as gg, count(*) from t group by gg
+select a % 3 as r, count(*) from t group by r
+select g, a, count(*) from t group by g, a order by 3 desc, 1
+select g, sum(a) from t group by g order by 2 desc
+select g, sum(a) from t group by g order by 2
+select g, sum(a) from t group by g order by sum(a)
+select name, count(*) from u group by name
+select name, count(*) from u group by name collate binary
+select lower(name), count(*) from u group by lower(name)
+select k, count(v), count(distinct v), group_concat(v) from m group by k
+select upper(g), count(*) from t group by upper(g)
+select coalesce(g, 'none') as k, count(*) from t group by k
+select substr(created_at, 1, 7) as mon, count(*) from u group by mon order by mon
+select strftime('%Y', created_at) y, max(score) from u group by y
+select score, count(*) from u group by score order by score
+select a as b, b from t group by b order by 1
+select a as id, count(*) from t group by id
+select x.a, count(*) from t x group by x.a
+select 1 from u group by 1
+select 'x' from u group by 'x'
+select count(*) from u group by 1.5
+select a, count(*) from t where a > 100 group by a
+select g, count(*) from t where a > 0 group by g order by g desc
+select g, count(*) from t group by g limit 1 offset 1
+SQL
+}
+
+test_sql_select_bare_columns_take_the_row_sqlite_takes() {
+    qs_fixture_groups
+    qs_same <<'SQL'
+select g, id from t group by g
+select g, max(a), id from t group by g
+select g, min(a), id from t group by g
+select g, max(a), min(a), id from t group by g
+select max(a), id, c from t
+select min(a), id, c from t
+select max(b), b, max(a), a from t
+select max(a), a, min(a), b from t
+select max(a), id, max(a), min(a) from t
+select b, min(b), id, max(id) from t
+select id, max(b), b from t group by a order by id
+select name, max(score), id from u group by name order by name
+select * from t group by g
+select t.*, count(*) as n from t group by g order by n, g
+select count(*), id from empty
+select max(x), id from empty
+SQL
+}
+
+test_sql_select_having_and_distinct_follow_sqlite() {
+    qs_fixture_groups
+    qs_same <<'SQL'
+select count(*) from t having count(*) > 3
+select count(*) from t having count(*) > 30
+select 1 from t having count(*) > 0
+select g, count(*) c from t group by g having c > 1 order by c desc, g
+select g, count(*) from t group by g having g is not null
+select g, count(*) from t group by g having max(a) > 9
+select g from t group by g having count(*) > 1 and sum(a) > 8
+select a % 3 as r, count(*) from t group by a % 3 having count(*) > 1
+select a, sum(b) from t group by a having sum(b) is null
+select 7 from u group by score having score is null
+select distinct g from t
+select distinct a from t order by a
+select distinct name from u
+select distinct v from m
+select distinct k, v from m order by k, v
+select distinct a % 2 from t
+select distinct * from m
+select distinct c from t limit 2 offset 1
+select distinct typeof(e) from t
+select distinct name collate binary from u
+select distinct t.g from t join u on t.id = u.id
+SQL
+}
+
+test_sql_select_aggregate_misuse_is_refused_like_sqlite() {
+    qs_fixture_groups
+    qs_same <<'SQL'
+select a from t where count(*) > 1
+select a, count(*) from t where count(*) > 1
+select a, count(*) from t where sum(a) > 1 group by a
+select a, sum(a) s from t where s > 1
+select a from t having a > 1
+select a from t order by count(*)
+select count(*) from t group by count(*)
+select sum(a) as s from t group by s
+select sum(count(*)) from t
+select a from t group by 0
+select a from t group by 3
+select a, b from t group by 3
+select count(distinct a, b) from t
+select count(*) from t limit count(*)
+select sum(*) from t
+select count(1, 2) from t
+select min() from t
+select x.a, count(*) from t x group by t.a
+select sum(v) from big
+SQL
+}

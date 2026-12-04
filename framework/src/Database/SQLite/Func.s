@@ -155,13 +155,15 @@ fn fx_lookup
         b.eq    6f
         cmp     x22, #0
         b.gt    6f
+        bl      px_count_note           // Grammar.s
         mov     x0, #EK_COUNT
         bl      px_node
         b       9f
 6:      cbz     x23, 61f
         cmp     x22, #1
         b.ne    .Lfl_distinct
-61:     mov     x0, #EK_AGG
+61:     bl      px_cplx_note
+        mov     x0, #EK_AGG
         mov     x1, x24
         mov     x2, x21
         bl      px_node2

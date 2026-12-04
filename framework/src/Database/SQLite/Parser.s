@@ -160,6 +160,8 @@ px_reserved_words:
         .byte 4
         .ascii "FROM"
         .byte 4
+        .ascii "FULL"
+        .byte 4
         .ascii "GLOB"
         .byte 5
         .ascii "GROUP"
@@ -1397,7 +1399,10 @@ fn px_in
         cbnz    x0, 3f
         kw      "SELECT"
         cbz     x0, 1f
-        bl      px_syntax
+        mov     x0, x19                 // IN (SELECT ...): Grammar.s
+        mov     x1, x20
+        bl      px_insub
+        b       4f
 1:      bl      px_expr
         mov     x24, x0
         mov     x0, x21
@@ -1418,7 +1423,7 @@ fn px_in
         bl      px_node2
         str     x22, [x0, #EX_c]
         str     x20, [x0, #EX_d]
-        restore x23, x24
+4:      restore x23, x24
         restore x21, x22
         restore x19, x20
         ret_fn
@@ -1573,7 +1578,8 @@ fn px_primary
         bl      px_next
         kw      "SELECT"
         cbz     x0, 1f
-        bl      px_syntax
+        bl      px_subquery             // (SELECT ...): Grammar.s
+        b       .Lpr_done
 1:      bl      px_expr
         mov     x20, x0
         expectop OP_RP
@@ -1725,13 +1731,16 @@ fn px_select
         save    x23, x24
         save    x25, x26
         mov     x19, x0
+        bl      px_select_begin         // Grammar.s: what needs the general executor
+        stp     x0, x1, [sp, #-16]!
         mov     x9, #SK_SELECT
         str     x9, [x19, #ST_kind]
         accept  "ALL"
-        kw      "DISTINCT"
+        accept  "DISTINCT"
+        str     x0, [x19, #ST_distinct]
         cbz     x0, 1f
-        bl      px_syntax
-1:      acceptop OP_STAR
+        bl      px_cplx_note
+1:      bl      px_star_alone
         cbz     x0, 2f
         mov     x9, #1
         str     x9, [x19, #ST_star]
@@ -1739,11 +1748,14 @@ fn px_select
 2:      mov     x20, #0                 // result columns
         mov     x21, #0
         mov     x22, #0
-3:      la      x9, tk
+3:      bl      px_star                 // * or t.* among others
+        mov     x24, x0
+        cbnz    x24, 31f
+        la      x9, tk
         ldr     x23, [x9, #TKF_ptr]     // where the expression's text starts
         bl      px_expr
         mov     x24, x0
-        mov     x0, x20
+31:     mov     x0, x20
         mov     x1, x21
         mov     x2, x22
         mov     x3, #RC_SIZE
@@ -1753,6 +1765,9 @@ fn px_select
         mov     x9, #RC_SIZE
         madd    x25, x21, x9, x20
         str     x24, [x25, #RC_expr]
+        ldr     x9, [x24, #EX_op]
+        cmp     x9, #EK_STAR
+        b.eq    4f
         la      x9, tk
         ldr     x10, [x9, #TKF_prev]
         sub     x10, x10, x23
@@ -1778,17 +1793,11 @@ fn px_select
         accept  "FROM"
         cbz     x0, 5f
         mov     x0, x19
-        bl      px_table
-        bl      px_alias
-        stp     x0, x1, [x19, #ST_alias]
-        isop    OP_COMMA
-        cbz     x0, 5f
-        bl      px_syntax
+        bl      px_from                 // Grammar.s
 5:      mov     x0, x19
         bl      px_where
-        kw      "GROUP"
-        cbz     x0, 6f
-        bl      px_syntax
+        mov     x0, x19
+        bl      px_group                // Grammar.s
 6:      accept  "ORDER"
         cbz     x0, .Lsel_limit
         expect  "BY"
@@ -1830,7 +1839,10 @@ fn px_select
         str     x9, [x19, #ST_offset]
         bl      px_expr
         str     x0, [x19, #ST_limit]
-9:      restore x25, x26
+9:      ldp     x1, x2, [sp], #16
+        mov     x0, x19
+        bl      px_select_end
+        restore x25, x26
         restore x23, x24
         restore x21, x22
         restore x19, x20

@@ -37,6 +37,7 @@
         .set TKF_pos, 48
         .set TKF_prev, 56
         .set OP_LP, 0x28
+        .set OP_DOT, 0x2e
         .set OP_RP, 0x29
         .set OP_STAR, 0x2a
         .set OP_PLUS, 0x2b
@@ -79,6 +80,11 @@
         mov     x0, #\code
         bl      px_expectop
         .endm
+
+        .bss
+        .balign 8
+px_ncplx:       .skip 8                 // things parsed that need the general executor
+px_ncount:      .skip 8                 // count(*) and count() parsed
 
         .text
 
@@ -482,10 +488,6 @@ fn px_case
         restore x19, x20
         ret_fn
 
-// px_exists(): the current token is the "(" after EXISTS
-fn px_exists
-        bl      px_syntax
-
 // px_intmin() -> x0 = an INTEGER literal for -9223372036854775808 when the token after a minus
 // is the integer 9223372036854775808, which is too large to be an INTEGER on its own; else 0
 fn px_intmin
@@ -564,3 +566,340 @@ fn px_lex_hex
         sub     x2, x21, x19
         bl      sq_append
         bl      px_err_end
+
+// ---------------------------------------------------------------------------------------------
+// SELECT past one table (the general executor, Query.s, runs what these produce)
+// ---------------------------------------------------------------------------------------------
+
+// px_cplx_note(): what is being parsed needs the general executor
+leaf px_cplx_note
+        la      x9, px_ncplx
+        ldr     x10, [x9]
+        add     x10, x10, #1
+        str     x10, [x9]
+        ret
+
+// px_count_note(): a count(*) or count() was parsed
+leaf px_count_note
+        la      x9, px_ncount
+        ldr     x10, [x9]
+        add     x10, x10, #1
+        str     x10, [x9]
+        ret
+
+// px_select_begin() -> x0, x1 = the counters px_select_end compares with
+leaf px_select_begin
+        la      x9, px_ncplx
+        ldr     x0, [x9]
+        la      x9, px_ncount
+        ldr     x1, [x9]
+        ret
+
+// px_select_end(x0 stmt, x1 px_ncplx, x2 px_ncount at the start): ST_complex when something
+// since needs the general executor. count(*) alone as the only result column does not.
+fn px_select_end
+        la      x9, px_ncplx
+        ldr     x10, [x9]
+        cmp     x10, x1
+        b.ne    1f
+        la      x9, px_ncount
+        ldr     x10, [x9]
+        sub     x10, x10, x2
+        ldr     x11, [x0, #ST_count]
+        cmp     x10, x11
+        b.ls    9f
+1:      mov     x9, #1
+        str     x9, [x0, #ST_complex]
+        bl      px_cplx_note            // and so does the statement around it
+9:      ret_fn
+
+// px_subselect() -> x0 = a SELECT, parsed from the current token
+fn px_subselect
+        save    x19, x20
+        expect  "SELECT"
+        mov     x0, #ST_SIZE
+        bl      px_alloc
+        mov     x19, x0
+        bl      px_select
+        mov     x9, #1                  // a subquery always runs in the general executor
+        str     x9, [x19, #ST_complex]
+        bl      px_cplx_note
+        mov     x0, x19
+        restore x19, x20
+        ret_fn
+
+// px_subquery() -> x0 = (SELECT ...) as a scalar subquery, after the "("
+fn px_subquery
+        save    x19, x20
+        bl      px_subselect
+        mov     x1, x0
+        mov     x0, #EK_SUBQ
+        mov     x2, #0
+        bl      px_node2
+        mov     x19, x0
+        expectop OP_RP
+        mov     x0, x19
+        restore x19, x20
+        ret_fn
+
+// px_insub(x0 left, x1 1 for NOT) -> x0 = left [NOT] IN (SELECT ...), after the "("
+fn px_insub
+        save    x19, x20
+        save    x21, x22
+        mov     x19, x0
+        mov     x20, x1
+        bl      px_subselect
+        mov     x2, x0
+        mov     x1, x19
+        mov     x0, #EK_INSUB
+        bl      px_node2
+        str     x20, [x0, #EX_d]
+        mov     x21, x0
+        expectop OP_RP
+        mov     x0, x21
+        restore x21, x22
+        restore x19, x20
+        ret_fn
+
+// px_exists(): EXISTS (SELECT ...), the current token being the "("
+fn px_exists
+        save    x19, x20
+        expectop OP_LP
+        bl      px_subselect
+        mov     x1, x0
+        mov     x0, #EK_EXISTS
+        mov     x2, #0
+        bl      px_node2
+        mov     x19, x0
+        expectop OP_RP
+        mov     x0, x19
+        restore x19, x20
+        ret_fn
+
+// px_star_alone() -> x0 = 1 if the result columns are * and nothing else; the * is consumed
+fn px_star_alone
+        isop    OP_STAR
+        cbz     x0, 9f
+        bl      px_save
+        bl      px_next
+        isop    OP_COMMA
+        cbz     x0, 1f
+        bl      px_restore
+        mov     x0, #0
+        ret_fn
+1:      mov     x0, #1
+9:      ret_fn
+
+// px_star() -> x0 = an EK_STAR node for * or t.* among other result columns, or 0 with nothing
+// consumed
+fn px_star
+        save    x19, x20
+        acceptop OP_STAR
+        cbz     x0, 1f
+        mov     x0, #EK_STAR
+        mov     x1, #0
+        mov     x2, #0
+        bl      px_node2
+        b       8f
+1:      bl      px_isname
+        cbz     x0, 7f
+        bl      px_save
+        bl      px_name
+        mov     x19, x0
+        mov     x20, x1
+        acceptop OP_DOT
+        cbz     x0, 6f
+        acceptop OP_STAR
+        cbz     x0, 6f
+        mov     x0, #EK_STAR
+        mov     x1, x19
+        mov     x2, x20
+        bl      px_node2
+        b       8f
+6:      bl      px_restore
+7:      mov     x0, #0
+        restore x19, x20
+        ret_fn
+8:      mov     x19, x0
+        bl      px_cplx_note
+        mov     x0, x19
+        restore x19, x20
+        ret_fn
+
+// px_from_item(x0 item): table [[AS] alias] or (SELECT ...) [[AS] alias] into a FROM item
+fn px_from_item
+        save    x19, x20
+        mov     x19, x0
+        acceptop OP_LP
+        cbz     x0, 1f
+        bl      px_subselect
+        str     x0, [x19, #FI_sub]
+        expectop OP_RP
+        b       2f
+1:      bl      px_name
+        stp     x0, x1, [x19, #FI_name]
+        acceptop OP_DOT                 // main.t
+        cbz     x0, 2f
+        ldp     x0, x1, [x19, #FI_name]
+        lit     x2, x3, "main"
+        bl      memieq
+        cbnz    x0, 11f
+        lit     x0, x1, "unknown database "
+        ldp     x2, x3, [x19, #FI_name]
+        bl      px_fail_name
+11:     bl      px_name
+        stp     x0, x1, [x19, #FI_name]
+2:      bl      px_alias
+        stp     x0, x1, [x19, #FI_alias]
+        restore x19, x20
+        ret_fn
+
+// px_join() -> x0 = JT_* for the join operator at the cursor, consumed, or -1 when there is none
+fn px_join
+        save    x19, x20
+        mov     x19, #0                 // NATURAL
+        acceptop OP_COMMA
+        cbz     x0, 1f
+        mov     x0, #JT_INNER
+        b       9f
+1:      accept  "NATURAL"
+        cbz     x0, 2f
+        mov     x19, #JT_NATURAL
+2:      accept  "LEFT"
+        cbz     x0, 3f
+        accept  "OUTER"
+        mov     x20, #JT_LEFT
+        b       6f
+3:      accept  "INNER"
+        cbz     x0, 4f
+        mov     x20, #JT_INNER
+        b       6f
+4:      accept  "CROSS"
+        cbz     x0, 5f
+        mov     x20, #JT_CROSS
+        b       6f
+5:      kw      "RIGHT"
+        cbnz    x0, 8f
+        kw      "FULL"
+        cbnz    x0, 8f
+        mov     x20, #JT_INNER
+        kw      "JOIN"
+        cbnz    x0, 6f
+        cbnz    x19, 6f                 // NATURAL alone: JOIN must follow
+        mov     x0, #-1
+        b       9f
+6:      expect  "JOIN"
+        orr     x0, x20, x19
+9:      restore x19, x20
+        ret_fn
+8:      lit     x0, x1, "this driver joins with INNER, LEFT and CROSS JOIN only"
+        mov     x2, #0
+        mov     x3, #0
+        mov     x4, #0
+        mov     x5, #0
+        bl      ex_refuse3
+
+// px_from(x0 stmt): what follows FROM. One table fills ST_name and ST_alias as before; anything
+// more (a join, a comma, a subquery) becomes ST_from, FROM items from the first on.
+fn px_from
+        save    x19, x20
+        save    x21, x22
+        save    x23, x24
+        mov     x19, x0
+        isop    OP_LP
+        cbnz    x0, 1f
+        mov     x0, x19                 // a table
+        bl      px_table
+        bl      px_alias
+        stp     x0, x1, [x19, #ST_alias]
+        bl      px_join
+        tbnz    x0, #63, 9f             // one table: the single-table path's form
+        mov     x23, x0
+        mov     x0, #FI_SIZE
+        bl      px_alloc
+        mov     x20, x0                 // the items
+        ldp     x9, x10, [x19, #ST_name]
+        stp     x9, x10, [x20, #FI_name]
+        ldp     x9, x10, [x19, #ST_alias]
+        stp     x9, x10, [x20, #FI_alias]
+        mov     x21, #1                 // how many
+        mov     x22, #1                 // room
+        b       3f
+1:      mov     x0, #FI_SIZE            // a subquery first
+        bl      px_alloc
+        mov     x20, x0
+        bl      px_from_item
+        mov     x21, #1
+        mov     x22, #1
+        bl      px_join
+        mov     x23, x0
+        tbnz    x23, #63, 8f
+3:      mov     x0, x20                 // the next item, joined by x23
+        mov     x1, x21
+        mov     x2, x22
+        mov     x3, #FI_SIZE
+        bl      px_vec
+        mov     x20, x0
+        mov     x22, x1
+        mov     x9, #FI_SIZE
+        madd    x24, x21, x9, x20
+        add     x21, x21, #1
+        str     x23, [x24, #FI_join]
+        mov     x0, x24
+        bl      px_from_item
+        accept  "ON"
+        cbz     x0, 4f
+        bl      px_expr
+        str     x0, [x24, #FI_on]
+        b       5f
+4:      accept  "USING"
+        cbz     x0, 5f
+        add     x0, x24, #FI_using
+        add     x1, x24, #FI_nusing
+        bl      px_names
+5:      bl      px_join
+        mov     x23, x0
+        tbz     x23, #63, 3b
+8:      stp     x21, x20, [x19, #ST_nfrom]
+        bl      px_cplx_note
+9:      restore x23, x24
+        restore x21, x22
+        restore x19, x20
+        ret_fn
+
+// px_group(x0 stmt): [GROUP BY expr, ...] [HAVING expr]
+fn px_group
+        save    x19, x20
+        save    x21, x22
+        save    x23, x24
+        mov     x19, x0
+        accept  "GROUP"
+        cbz     x0, 5f
+        expect  "BY"
+        mov     x20, #0
+        mov     x21, #0
+        mov     x22, #0
+1:      bl      px_expr
+        mov     x23, x0
+        mov     x0, x20
+        mov     x1, x21
+        mov     x2, x22
+        mov     x3, #8
+        bl      px_vec
+        mov     x20, x0
+        mov     x22, x1
+        str     x23, [x20, x21, lsl #3]
+        add     x21, x21, #1
+        acceptop OP_COMMA
+        cbnz    x0, 1b
+        stp     x21, x20, [x19, #ST_ngroup]
+        bl      px_cplx_note
+5:      accept  "HAVING"
+        cbz     x0, 9f
+        bl      px_expr
+        str     x0, [x19, #ST_having]
+        bl      px_cplx_note
+9:      restore x23, x24
+        restore x21, x22
+        restore x19, x20
+        ret_fn

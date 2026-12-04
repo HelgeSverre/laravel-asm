@@ -80,7 +80,8 @@ pl_bufs:        .skip PL_STATIC * 4
 
 // pl_fetch(x0 cell, x1 page type, x2 slot) -> x0 = the payload, x1 = its bytes, x2 = the rowid
 // (table leaves). A payload with overflow pages is assembled in buffer `slot` (0 for rows, 1 for
-// index entries, 2 for the schema, 3 for a key being deleted), or in the arena when it is larger.
+// index entries, 2 for the schema, 3 for a key being deleted), or in the arena when it is larger
+// or the slot is 4 (Cursor.s: rows that must stay put while other cursors move).
 fn pl_fetch
         save    x19, x20
         save    x21, x22
@@ -112,6 +113,8 @@ fn pl_fetch
         cmp     x0, x23
         b.hs    .Lpl_local
         mov     x25, x0                 // bytes on the page
+        cmp     x21, #4                 // slot 4: the general executor's rows, in the arena
+        b.hs    3f
         mov     x9, #PL_STATIC
         cmp     x23, x9
         b.hi    3f
