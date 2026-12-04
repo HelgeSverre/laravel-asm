@@ -31,6 +31,7 @@
         .set TK_PARAM, 6                // ? or ?NNN (ival: NNN, or 0)
         .set TK_OP, 7                   // ival: OP_* or the character
         .set TK_BLOB, 8                 // x'hex'
+        .set TK_HEX, 9                  // 0xhex (ival: the value)
 
         .set OP_LP, 0x28
         .set OP_RP, 0x29
@@ -79,6 +80,7 @@ px_pd:          .quad pd_stmt
 
         .bss
         .balign 16
+        .global tk
 tk:             .skip TKF_SIZE
 tk_saved:       .skip TKF_SIZE
 px_src:         .skip 8
@@ -707,7 +709,19 @@ fn px_next
         b       .Lnx_done
 
 .Lnx_number:
-        mov     x22, x19
+        cmp     w21, #'0'               // 0x: a hexadecimal integer (Grammar.s)
+        b.ne    0f
+        orr     w9, w23, #0x20
+        cmp     w9, #'x'
+        b.ne    0f
+        mov     x0, x19
+        mov     x1, x20
+        bl      px_lex_hex
+        mov     x22, x0
+        str     x1, [x24, #TKF_ival]
+        mov     x23, #TK_HEX
+        b       6f
+0:      mov     x22, x19
         mov     x23, #TK_INT
 1:      cmp     x22, x20                // digits
         b.hs    5f
@@ -1411,7 +1425,7 @@ fn px_in
 
 fn px_rel
         save    x19, x20
-        bl      px_unary
+        bl      px_bitop
         mov     x19, x0
 1:      mov     x20, #CMP_LT
         isop    OP_LT
@@ -1426,7 +1440,7 @@ fn px_rel
         isop    OP_GE
         cbz     x0, 9f
 2:      bl      px_next
-        bl      px_unary
+        bl      px_bitop
         mov     x2, x0
         mov     x1, x19
         mov     x0, x20
@@ -1446,6 +1460,8 @@ fn px_unary
         b       9f
 1:      acceptop OP_MINUS
         cbz     x0, 2f
+        bl      px_intmin               // -9223372036854775808 (Grammar.s)
+        cbnz    x0, 9f
         bl      px_unary
         mov     x19, x0
         ldr     x9, [x19, #EX_op]
@@ -1473,7 +1489,15 @@ fn px_unary
         mov     x2, #0
         bl      px_node2
         b       9f
-2:      bl      px_primary
+2:      acceptop 0x7e                   // ~
+        cbz     x0, 6f
+        bl      px_unary
+        mov     x1, x0
+        mov     x0, #EK_BITNOT
+        mov     x2, #0
+        bl      px_node2
+        b       9f
+6:      bl      px_primary
 9:      restore x19, x20
         ret_fn
 
@@ -1498,7 +1522,8 @@ fn px_primary
         cbnz    x0, .Lpr_null
         bl      px_isname
         cbnz    x0, .Lpr_name
-        bl      px_syntax
+        bl      px_keyword_expr         // CASE, EXISTS (Grammar.s), or a syntax error
+        b       .Lpr_done
 
 .Lpr_number:
         ldp     x0, x1, [x19, #TKF_ptr]
@@ -1559,24 +1584,19 @@ fn px_primary
         ldr     x22, [x19, #TKF_type]   // a bare word may be a function
         bl      px_next
         isop    OP_LP
-        cbz     x0, 3f
-        cmp     x22, #TK_ID
-        b.ne    3f
-        mov     x0, x20                 // count(*) is the one function
-        mov     x1, x21
-        lit     x2, x3, "count"
-        bl      memieq
         cbz     x0, 2f
-        bl      px_next
-        expectop OP_STAR
-        expectop OP_RP
-        mov     x0, #EK_COUNT
-        bl      px_node
+        cmp     x22, #TK_ID
+        b.ne    2f
+        mov     x0, x20                 // a function call (Grammar.s)
+        mov     x1, x21
+        bl      px_call
         b       .Lpr_done
-2:      lit     x0, x1, "no such function: "
-        mov     x2, x20
-        mov     x3, x21
-        bl      px_fail_name
+2:      cmp     x22, #TK_ID             // CURRENT_TIMESTAMP and the like
+        b.ne    3f
+        mov     x0, x20
+        mov     x1, x21
+        bl      px_current
+        cbnz    x0, .Lpr_done
 3:      mov     x0, #EK_NAME
         mov     x1, x20
         mov     x2, x21
@@ -2377,11 +2397,9 @@ fn px_coldef
 12:     accept  "COLLATE"
         cbz     x0, 13f
         bl      px_name
-        lit     x2, x3, "BINARY"
-        bl      memieq
-        cbnz    x0, 6b
-        mov     x9, #1
-        str     x9, [x19, #CO_coll]
+        bl      px_collkind
+        cbz     x0, 6b
+        str     x0, [x19, #CO_coll]     // COLL_*: comparisons use it
         mov     x0, #TBF_READONLY
         lit     x1, x2, "a column with a collation other than BINARY"
         bl      px_why

@@ -220,6 +220,32 @@
         .set EK_COUNT, 12               // count(*)
         .set EK_NAME, 13                // a, b: a column name, before it is resolved; c, d: qualifier
         .set EK_IS, 14                  // a, b; c: 1 for IS NOT; d: affinity
+        // 15-99: the expressions beyond the first subset (Grammar.s, Func.s, Query.s)
+        .set EK_ARITH, 15               // a, b; c: AR_*
+        .set EK_CONCAT, 16              // a || b
+        .set EK_CASE, 17                // a: the base or 0; b: (when, then) pairs; c: pairs; d: ELSE or 0
+        .set EK_CAST, 18                // a; b: the affinity
+        .set EK_COLLATE, 19             // a; b: COLL_*
+        .set EK_FUNC, 20                // a: the function (FN_*); b: arguments; c: how many
+        .set EK_BITOP, 21               // a, b; c: BIT_*
+        .set EK_BITNOT, 22              // a
+        .set EK_AGG, 23                 // a: the function; b, c: arguments; d: 1 for DISTINCT; e: its slot
+        .set EK_SUBQ, 24                // a: the statement; its first result column's value
+        .set EK_EXISTS, 25              // a: the statement
+        .set EK_INSUB, 26               // a; b: the statement; d: 1 for NOT IN; e: affinity
+        .set AR_ADD, 0
+        .set AR_SUB, 1
+        .set AR_MUL, 2
+        .set AR_DIV, 3
+        .set AR_MOD, 4
+        .set BIT_AND, 0
+        .set BIT_OR, 1
+        .set BIT_SHL, 2
+        .set BIT_SHR, 3
+        .set COLL_BINARY, 0
+        .set COLL_NOCASE, 1
+        .set COLL_RTRIM, 2
+        .set COLL_OTHER, 3
         .set CMP_EQ, 0
         .set CMP_NE, 1
         .set CMP_LT, 2

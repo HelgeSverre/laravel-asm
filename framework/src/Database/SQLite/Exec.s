@@ -46,7 +46,7 @@ ex_ordinals:    .ascii "thstndrd"
 
         .bss
         .balign 16
-        .global ex_sql, ex_binds, ex_stmt, ex_tb, ex_last, ex_stop, ex_row, ex_rvec
+        .global ex_sql, ex_binds, ex_stmt, ex_tb, ex_last, ex_stop, ex_row, ex_rvec, rs_tb
 ex_sql:         .skip 16                // the running statement's SQL, for error messages
 ex_binds:       .skip 16                // its bindings: values, count
 ex_sink:        .skip 16                // where its rows go: function, context
@@ -234,6 +234,12 @@ fn db_statement
         stp     x2, x3, [x9]
         la      x9, ex_sink
         stp     x4, x5, [x9]
+        la      x9, dt_now              // 'now' is read once per statement
+        str     xzr, [x9]
+        la      x9, ex_gen              // a new execution: subqueries cached for an older one are stale
+        ldr     x10, [x9]
+        add     x10, x10, #1
+        str     x10, [x9]
         bl      ex_reads
         mov     x19, x0
         eor     x0, x19, #TX_WRITE
@@ -270,7 +276,17 @@ fn db_statement
         b       5f
 4:      bl      ex_ddl
 5:      mov     x21, x0
-        cbnz    x19, 6f
+        ldr     x9, [x20, #ST_kind]     // changes() and total_changes()
+        sub     x9, x9, #SK_INSERT
+        cmp     x9, #(SK_DELETE - SK_INSERT)
+        b.hi    51f
+        la      x9, ex_changes
+        str     x21, [x9]
+        la      x9, ex_total_changes
+        ldr     x10, [x9]
+        add     x10, x10, x21
+        str     x10, [x9]
+51:     cbnz    x19, 6f
         bl      sq_commit
         b       7f
 6:      bl      sq_end
@@ -596,14 +612,27 @@ fn rs_colname
         ldp     x0, x1, [x9, #CO_name]
         ret_fn
 
-// rs_aff(x0 node) -> x0 = its affinity: a column's, or AFF_NONE for anything else
+// rs_aff(x0 node) -> x0 = its affinity (sqlite3ExprAffinity): a column's, a CAST's type's, the
+// operand's under COLLATE, a subquery's first column's; AFF_NONE for anything else
 leaf rs_aff
-        ldr     x9, [x0, #EX_op]
+1:      ldr     x9, [x0, #EX_op]
         cmp     x9, #EK_COL
-        b.ne    1f
-        ldr     x0, [x0, #EX_b]
+        b.eq    2f
+        cmp     x9, #EK_CAST
+        b.eq    2f
+        cmp     x9, #EK_COLLATE
+        b.ne    3f
+        ldr     x0, [x0, #EX_a]
+        b       1b
+2:      ldr     x0, [x0, #EX_b]
         ret
-1:      mov     x0, #AFF_NONE
+3:      cmp     x9, #EK_SUBQ
+        b.ne    4f
+        ldr     x0, [x0, #EX_a]         // the statement's first result column
+        ldr     x0, [x0, #ST_cols]
+        ldr     x0, [x0, #RC_expr]
+        b       1b
+4:      mov     x0, #AFF_NONE
         ret
 
 // rs_cmpaff(x0 left, x1 right) -> x0 = the affinity a comparison applies (sqlite3CompareAffinity):
@@ -628,21 +657,6 @@ fn rs_cmpaff
 9:      restore x19, x20
         ret_fn
 
-// rs_binary(x0 node): a column compared by this node must use BINARY, the only collation here
-fn rs_binary
-        ldr     x9, [x0, #EX_op]
-        cmp     x9, #EK_COL
-        b.ne    9f
-        ldr     x9, [x0, #EX_c]
-        cbnz    x9, 1f
-9:      ret_fn
-1:      lit     x0, x1, "this driver compares with the BINARY collation only, and a column of "
-        la      x9, rs_tb
-        ldr     x9, [x9]
-        ldp     x2, x3, [x9, #TB_name]
-        lit     x4, x5, " has another"
-        bl      ex_refuse3
-
 // rs_expr(x0 node): resolve every name in the expression
 fn rs_expr
         save    x19, x20
@@ -660,9 +674,9 @@ fn rs_expr
         ldr     x0, [x19, #EX_b]
         bl      rs_expr
         ldr     x0, [x19, #EX_a]
-        bl      rs_binary
-        ldr     x0, [x19, #EX_b]
-        bl      rs_binary
+        ldr     x1, [x19, #EX_b]
+        bl      rs_cmpcoll
+        str     x0, [x19, #EX_e]
         ldr     x0, [x19, #EX_a]
         ldr     x1, [x19, #EX_b]
         bl      rs_cmpaff
@@ -698,8 +712,6 @@ fn rs_expr
         b.ne    7f
         ldr     x0, [x19, #EX_a]
         bl      rs_expr
-        ldr     x0, [x19, #EX_a]
-        bl      rs_binary
         mov     x20, #0
 61:     ldr     x9, [x19, #EX_c]
         cmp     x20, x9
@@ -710,10 +722,20 @@ fn rs_expr
         add     x20, x20, #1
         b       61b
 62:     ldr     x0, [x19, #EX_a]
+        mov     x1, x0
+        bl      rs_cmpcoll
+        mov     x20, x0
+        ldr     x0, [x19, #EX_a]
         bl      rs_aff
+        orr     x0, x0, x20, lsl #8     // affinity | collation << 8
         str     x0, [x19, #EX_e]
         b       9f
-7:      cmp     x9, #EK_COUNT
+7:      cmp     x9, #EK_ARITH
+        b.lo    71f
+        mov     x0, x19                 // everything from EK_ARITH on: Func.s
+        bl      fx_resolve
+        b       9f
+71:     cmp     x9, #EK_COUNT
         b.ne    9f
         lit     x0, x1, "misuse of aggregate: count()"
         mov     x2, #0
@@ -968,7 +990,8 @@ fn rs_order
 5:      mov     x0, x22
         bl      rs_expr
 6:      ldr     x0, [x21]
-        bl      rs_binary
+        mov     x1, x0
+        bl      rs_cmpcoll              // a collation this driver knows
         add     x20, x20, #1
         b       1b
 9:      restore x23, x24
@@ -1230,6 +1253,8 @@ fn pl_walk
         ldr     x9, [x19, #EX_c]
         cmp     x9, #CMP_EQ
         b.ne    9f
+        ldr     x9, [x19, #EX_e]        // an index is in BINARY order
+        cbnz    x9, 9f
         ldr     x0, [x19, #EX_a]
         ldr     x1, [x19, #EX_b]
         bl      pl_try
@@ -1710,13 +1735,15 @@ fn ex_rowids
 // Expressions
 // ---------------------------------------------------------------------------------------------
 
-// ex_compare(x0 a, x1 b, x2 affinity) -> x0 = -1, 0 or 1. Neither is NULL. The affinity applies
-// to copies, as the VDBE's comparison opcodes restore their operands: numeric affinity to TEXT
-// operands, TEXT affinity to numbers when the other operand is TEXT.
+// ex_compare(x0 a, x1 b, x2 affinity, x3 collation) -> x0 = -1, 0 or 1. Neither is NULL. The
+// affinity applies to copies, as the VDBE's comparison opcodes restore their operands: numeric
+// affinity to TEXT operands, TEXT affinity to numbers when the other operand is TEXT. Two TEXTs
+// compare by the collation.
 fn ex_compare
         save    x19, x20
         sub     sp, sp, #64
         mov     x19, x2
+        mov     x20, x3
         svcopy  sp, x0
         add     x9, sp, #32
         svcopy  x9, x1
@@ -1755,7 +1782,8 @@ fn ex_compare
         bl      sv_textify
 5:      mov     x0, sp
         add     x1, sp, #32
-        bl      sv_cmp
+        mov     x2, x20
+        bl      sv_cmp_coll
         add     sp, sp, #64
         restore x19, x20
         ret_fn
@@ -1793,7 +1821,13 @@ fn ex_eval
         b.eq    .Lev_neg
         cmp     x9, #EK_IS
         b.eq    .Lev_is
-        lit     x0, x1, "misuse of aggregate: count()"
+        cmp     x9, #EK_ARITH
+        b.lo    1f
+        mov     x0, x19                 // everything from EK_ARITH on: Func.s
+        mov     x1, x20
+        bl      fx_eval
+        b       .Lev_done
+1:      lit     x0, x1, "misuse of aggregate: count()"
         mov     x2, #0
         mov     x3, #0
         mov     x4, #0
@@ -1851,7 +1885,7 @@ fn ex_eval
         cbz     x9, .Lev_null
         mov     x0, x20
         mov     x1, sp
-        ldr     x2, [x19, #EX_d]
+        ldp     x2, x3, [x19, #EX_d]
         bl      ex_compare
         ldr     x9, [x19, #EX_c]
         cmp     x9, #CMP_NE
@@ -1896,7 +1930,7 @@ fn ex_eval
         cbz     x10, 2f
         mov     x0, x20
         mov     x1, sp
-        ldr     x2, [x19, #EX_d]
+        ldp     x2, x3, [x19, #EX_d]
         bl      ex_compare
         cmp     x0, #0
         cset    x0, eq
@@ -1992,6 +2026,8 @@ fn ex_eval
 2:      mov     x0, x20
         mov     x1, sp
         ldr     x2, [x19, #EX_e]
+        lsr     x3, x2, #8              // affinity | collation << 8
+        and     x2, x2, #0xff
         bl      ex_compare
         cbz     x0, 5f
 3:      add     x21, x21, #1
@@ -2297,9 +2333,15 @@ fn ex_sortcmp
         b.hs    8f
         ldr     x9, [x21, #ST_ncol]
         add     x23, x9, x22
+        ldr     x9, [x21, #ST_order]    // the term's collation, if it has one
+        lsl     x10, x22, #4
+        ldr     x0, [x9, x10]
+        bl      rs_coll
+        cmp     x0, #0
+        csel    x2, x0, xzr, gt
         add     x0, x19, x23, lsl #5
         add     x1, x20, x23, lsl #5
-        bl      sv_cmp
+        bl      sv_cmp_coll
         ldr     x9, [x21, #ST_order]
         add     x9, x9, x22, lsl #4
         ldr     x9, [x9, #8]
