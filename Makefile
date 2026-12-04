@@ -30,19 +30,19 @@ build/views.s: $(VIEWS) tools/views.sh build/sources
 	@mkdir -p build
 	sh tools/views.sh $(VIEWS) > $@
 
-build/obj/views.o: build/views.s
+build/obj/views.o: build/views.s framework/include/bti.inc
 	$(AS) $(ASFLAGS) -o $@ $<
 
-build/obj/symbols-empty.o: tools/symbols-empty.s
+build/obj/symbols-empty.o: tools/symbols-empty.s framework/include/bti.inc
 	@mkdir -p build/obj
-	$(AS) -o $@ $<
+	$(AS) $(ASFLAGS) -o $@ $<
 
 build/symbols.s: $(OBJS) build/obj/views.o build/obj/symbols-empty.o tools/symbols.sh build/sources
 	$(LD) -static -o build/pass1 $(OBJS) build/obj/views.o build/obj/symbols-empty.o
 	$(NM) -n build/pass1 | sh tools/symbols.sh > $@
 
 build/obj/symbols.o: build/symbols.s
-	$(AS) -o $@ $<
+	$(AS) $(ASFLAGS) -o $@ $<
 
 .PHONY: all FORCE
 FORCE:

@@ -91,6 +91,11 @@ leaf pipe_push_list
 2:      ret
 
 // pipeline_next(): $next($request). Calls the next middleware, or the controller.
+//
+// The controller, last in the pipeline, is entered with a br from x12 rather than a blr: once
+// BTI is enforced, only a `bti j` (the controller macro's first instruction) accepts that branch.
+// A route that leads anywhere else is a Branch Target exception, which the exception handler
+// renders as 403. Middleware keeps the blr: it starts with paciasp, as every fn does.
 fn pipeline_next
         la      x9, pipe_idx
         ldr     x10, [x9]
@@ -99,8 +104,12 @@ fn pipeline_next
         cbz     x12, 1f
         add     x10, x10, #1
         str     x10, [x9]
+        ldr     x13, [x11, x10, lsl #3]
+        cbz     x13, 2f                 // nothing after it: the controller
         blr     x12
 1:      ret_fn
+2:      adr     x30, 1b                 // where the controller's ret comes back to
+        br      x12
 
 // method_override(): <input name="_method" value="DELETE"> on a POST
 fn method_override

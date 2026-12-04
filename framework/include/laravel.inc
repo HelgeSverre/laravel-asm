@@ -6,6 +6,7 @@
         .ifndef LARAVEL_INC
         .set    LARAVEL_INC, 1
         .arch   armv8.5-a               // PAC and BTI hints. On CPUs without them they are NOPs.
+        .include "framework/include/bti.inc"
 
 // ---------------------------------------------------------------------------------------------
 // Syscalls (Linux arm64, asm-generic numbering: svc #0, number in x8, -errno in x0)
@@ -410,8 +411,20 @@ kernel_middleware:
         fn      \name
         .endm
 
+// A controller's first instruction is `bti j`: the router reaches it with a br from a register
+// other than x16 and x17, which only `bti j` and `bti jc` accept once BTI is enforced. Any other
+// function starts with `paciasp` or `bti c`, which the CPU refuses after such a br: a route can
+// only lead to a controller, and anywhere else is a Branch Target exception, rendered as 403.
         .macro  controller name
-        fn      \name
+        .text
+        .balign 4
+        .global \name
+        .type   \name, %function
+\name:
+        bti     j
+        paciasp
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
         .endm
 
 // ---------------------------------------------------------------------------------------------

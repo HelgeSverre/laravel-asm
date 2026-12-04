@@ -4,6 +4,7 @@
 awk '
 $2 ~ /^[Tt]$/ && $3 !~ /^\$/ && $3 !~ /^\./ { addr[n] = $1; name[n] = $3; n++ }
 END {
+    print "        .include \"framework/include/bti.inc\""
     print "        .section .rodata"
     print "        .balign 8"
     print "        .global symtab"

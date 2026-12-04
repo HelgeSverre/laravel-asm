@@ -42,6 +42,8 @@
 // EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 // ---------------------------------------------------------------------------------------------
 
+        .include "framework/include/bti.inc"
+
         .include "framework/include/laravel.inc"
 
         .set IDR_name, 0

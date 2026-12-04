@@ -124,6 +124,8 @@ function header(file, source, meta, licenceLines, about) {
         ...licenceLines.map(l => (l ? `// ${l}` : '//')),
         '// ---------------------------------------------------------------------------------------------',
         '',
+        '        .include "framework/include/bti.inc"',
+        '',
     ];
 }
 
