@@ -353,3 +353,30 @@ test_sql_columns_map_to_model_fields_by_name() {
         "$(sql3 "SELECT email, extra, name, nickname FROM users WHERE id > 1 ORDER BY id;" | tr '\n' ' ')"
     sql_ok
 }
+
+test_sql_long_rows_and_keys_go_to_overflow_pages() {
+    rm -f "$SQL_DB" "$SQL_DB-journal"
+    : > "$SQL_DB"
+    sql_exec 'create table docs (id integer primary key, title text, body text)'
+    sql_exec 'create index docs_title on docs (title)'
+    local long key
+    long=$(printf 'x%.0s' $(seq 10000))
+    key=$(printf 'k%.0s' $(seq 3000))
+    sql_exec 'insert into docs (title, body) values (?, ?)' "$key-1" "$long"
+    sql_exec 'insert into docs (title, body) values (?, ?)' short "$long$long$long"
+    sql_exec 'insert into docs (title, body) values (?, ?)' "$key-2" small
+    sql_ok
+    assert_equals '1|3002|10000 2|5|30000 3|3002|5 ' "$(sql3 'SELECT id, length(title), length(body) FROM docs;' | tr '\n' ' ')"
+    assert_equals 3 "$(sql3 "SELECT id FROM docs INDEXED BY docs_title WHERE title = '$key-2';")"
+    assert_equals 3 "$(sql_rows 'select id from docs where title = ?' "$key-2")"
+    assert_equals "$long" "$(sql_rows 'select body from docs where id = 1')"
+    sql_exec 'update docs set body = ? where id = 1' "$long$long"
+    sql_exec 'update docs set title = ? where id = 2' "$key-3"
+    sql_ok
+    assert_equals 2 "$(sql_rows 'select id from docs where title = ?' "$key-3")"
+    assert_equals 20000 "$(sql3 'SELECT length(body) FROM docs WHERE id = 1;')"
+    sql_exec 'delete from docs where id < 3'
+    sql_ok
+    # page 1, the two roots, and the overflow page of the one index key left
+    assert_equals 4 "$(( $(sql3 'PRAGMA page_count;') - $(sql3 'PRAGMA freelist_count;') ))"
+}

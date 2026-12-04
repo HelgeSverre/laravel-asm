@@ -21,6 +21,17 @@ qc_num:         .skip 64
 
         command "db:query", DbQueryCommand_handle, "Run an SQL statement against the SQLite database"
 
+// qc_arg(x0 n) -> x0, x1 = argument n, or x0 = 0. Up to 1 MiB: argument() stops at 4 KiB.
+fn qc_arg
+        bl      argument
+        cbz     x0, 1f
+        str     x0, [sp, #-16]!
+        mov     x1, #0x100000
+        bl      strnlen
+        mov     x1, x0
+        ldr     x0, [sp], #16
+1:      ret_fn
+
 // qc_cell(x0 value) -> x0, x1 = the text a cell shows: NULL as NULL, numbers as SQLite prints them
 fn qc_cell
         save    x19, x20
@@ -191,7 +202,7 @@ controller DbQueryCommand_handle
         save    x21, x22
         save    x23, x24
         mov     x0, #2
-        bl      argument
+        bl      qc_arg
         cbnz    x0, 1f
         bl      error_begin
         out     "Not enough arguments (missing: \"sql\")."
@@ -203,7 +214,7 @@ controller DbQueryCommand_handle
 2:      cmp     x21, #QC_MAXB
         b.hs    3f
         add     x0, x21, #3
-        bl      argument
+        bl      qc_arg
         cbz     x0, 3f
         la      x9, qc_binds
         add     x9, x9, x21, lsl #5
