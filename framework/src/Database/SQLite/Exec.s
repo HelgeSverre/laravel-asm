@@ -183,7 +183,8 @@ fn st_prepare
 // Running a statement
 // ---------------------------------------------------------------------------------------------
 
-// ex_reads(x0 sql, x1 len) -> x0 = 1 if the statement is a SELECT, which needs only SHARED
+// ex_reads(x0 sql, x1 len) -> x0 = 1 if the statement is a SELECT, which needs only SHARED: it
+// begins with SELECT, or with a WITH clause that a SELECT follows (ex_reads_with)
 leaf ex_reads
 1:      cbz     x1, 8f
         ldrb    w9, [x0]
@@ -196,14 +197,14 @@ leaf ex_reads
         sub     x1, x1, #1
         b       1b
 3:      cmp     x1, #6
-        b.lo    8f
+        b.lo    .Lrd_with
         lit     x10, x11, "select"
         mov     x12, #0
 4:      ldrb    w9, [x0, x12]
         orr     w9, w9, #0x20
         ldrb    w13, [x10, x12]
         cmp     w9, w13
-        b.ne    8f
+        b.ne    .Lrd_with
         add     x12, x12, #1
         cmp     x12, #6
         b.lo    4b
@@ -219,6 +220,152 @@ leaf ex_reads
         sub     w10, w9, #'a'
         cmp     w10, #25
         b.ls    8f
+7:      mov     x0, #1
+        ret
+8:      mov     x0, #0
+        ret
+.Lrd_with:
+        cmp     x1, #5                  // "with" and at least the character after it
+        b.lo    8b
+        ldr     w9, [x0]
+        orr     w9, w9, #0x20202020
+        movz    w10, #0x6977            // "wi"
+        movk    w10, #0x6874, lsl #16   // "th"
+        cmp     w9, w10
+        b.ne    8b
+        ldrb    w9, [x0, #4]            // "without" is not WITH
+        cmp     w9, #'_'
+        b.eq    8b
+        sub     w10, w9, #'0'
+        cmp     w10, #9
+        b.ls    8b
+        orr     w9, w9, #0x20
+        sub     w10, w9, #'a'
+        cmp     w10, #25
+        b.ls    8b
+        add     x0, x0, #4
+        sub     x1, x1, #4
+        b       ex_reads_with
+
+// ex_reads_with(x0 p, x1 n) -> x0 = 1 if the text after WITH goes on, past its tables, with
+// SELECT or VALUES; 0 at INSERT, REPLACE, UPDATE, DELETE or the end. Only words outside every
+// parenthesis count; quoted names, strings and comments are stepped over.
+leaf ex_reads_with
+        mov     x10, #0                 // depth
+1:      cbz     x1, 8f
+        ldrb    w9, [x0]
+        cmp     w9, #'('
+        b.ne    2f
+        add     x10, x10, #1
+        b       6f
+2:      cmp     w9, #')'
+        b.ne    3f
+        sub     x10, x10, #1
+        b       6f
+3:      mov     w11, w9                 // a quote closes with itself, [ with ]
+        cmp     w9, #0x27
+        b.eq    31f
+        cmp     w9, #'"'
+        b.eq    31f
+        cmp     w9, #'`'
+        b.eq    31f
+        mov     w11, #']'
+        cmp     w9, #'['
+        b.ne    4f
+31:     add     x0, x0, #1
+        sub     x1, x1, #1
+32:     cbz     x1, 8f
+        ldrb    w9, [x0]
+        cmp     w9, w11
+        b.eq    6f
+        add     x0, x0, #1
+        sub     x1, x1, #1
+        b       32b
+4:      cmp     x1, #2                  // -- to the end of the line, /* to */
+        b.lo    5f
+        ldrb    w12, [x0, #1]
+        cmp     w9, #'-'
+        b.ne    42f
+        cmp     w12, #'-'
+        b.ne    5f
+41:     cbz     x1, 8f
+        ldrb    w9, [x0]
+        cmp     w9, #'\n'
+        b.eq    6f
+        add     x0, x0, #1
+        sub     x1, x1, #1
+        b       41b
+42:     cmp     w9, #'/'
+        b.ne    5f
+        cmp     w12, #'*'
+        b.ne    5f
+        add     x0, x0, #2
+        sub     x1, x1, #2
+43:     cmp     x1, #2
+        b.lo    8f
+        ldrb    w9, [x0]
+        ldrb    w12, [x0, #1]
+        add     x0, x0, #1
+        sub     x1, x1, #1
+        cmp     w9, #'*'
+        b.ne    43b
+        cmp     w12, #'/'
+        b.ne    43b
+        b       6f
+5:      cbnz    x10, 6f                 // a word outside the parentheses: its first seven
+        cmp     w9, #'_'                // bytes, folded, as one number
+        b.eq    50f
+        orr     w12, w9, #0x20
+        sub     w12, w12, #'a'
+        cmp     w12, #25
+        b.hi    6f
+50:     mov     x11, #0
+        mov     x12, #0                 // its length
+51:     ldrb    w9, [x0, x12]
+        orr     w13, w9, #0x20
+        sub     w14, w13, #'a'
+        cmp     w14, #25
+        b.ls    52f
+        sub     w14, w9, #'0'
+        cmp     w14, #9
+        b.ls    52f
+        cmp     w9, #'_'
+        b.ne    53f
+52:     cmp     x12, #7
+        b.hs    54f
+        lsl     x15, x12, #3
+        and     x13, x13, #0xff
+        lsl     x13, x13, x15
+        orr     x11, x11, x13
+        b       55f
+54:     mov     x11, #-1                // longer than any of them
+55:     add     x12, x12, #1
+        cmp     x12, x1
+        b.lo    51b
+53:     add     x0, x0, x12
+        sub     x1, x1, x12
+        ldr     x13, =0x7463656c6573    // select
+        cmp     x11, x13
+        b.eq    7f
+        ldr     x13, =0x7365756c6176    // values
+        cmp     x11, x13
+        b.eq    7f
+        ldr     x13, =0x747265736e69    // insert
+        cmp     x11, x13
+        b.eq    8f
+        ldr     x13, =0x657461647075    // update
+        cmp     x11, x13
+        b.eq    8f
+        ldr     x13, =0x6574656c6564    // delete
+        cmp     x11, x13
+        b.eq    8f
+        ldr     x13, =0x6563616c706572  // replace
+        cmp     x11, x13
+        b.eq    8f
+        b       1b
+6:      add     x0, x0, #1
+        sub     x1, x1, #1
+        b       1b
 7:      mov     x0, #1
         ret
 8:      mov     x0, #0

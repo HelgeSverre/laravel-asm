@@ -705,6 +705,9 @@ update t set a = (select count(*) from (select id from t t2 where t2.id < t.id u
 delete from posts where user_id in (select id from users where id < 5 union select user_id from posts where score = 6) ;; select count(*), sum(id) from posts
 with x as (select id from m) delete from t where id in (select id from x) ;; select * from t
 with x(i) as (select 2) update t set a = 99 where id in (select i from x) ;; select * from t
+insert into t (id, a) with x(i) as (select max(id) + 1 from t) select i, i * 2 from x ;; select * from t
+with x as (select id, k from m) insert into t (a, b) select x.id, x.k || '!' from x join m using (id) union all select 0, 'z' ;; select * from t
+with x as (select 1 i) replace into t (id, a) select i, 42 from x ;; select * from t
 SQL
 }
 
@@ -814,6 +817,8 @@ with x as (select * from y), y as (select * from x) select * from x
 with x as (select * from y), y as (select * from x) select * from y
 with x(p, q) as (select a, b from t) select a from x
 with x as (select 1 a) create table z(a)
+with x as (select 1) begin
+with x as (select 1) pragma foreign_keys
 SQL
 }
 
@@ -822,4 +827,22 @@ test_sql_with_tables_take_bindings_and_refuse_recursion() {
     assert_equals "1|1|2" "$(qs_rows 'with x as (select ? a) select x.a, y.a, ? from x, x y' 1 2)"
     assert_equals "3" "$(qs_rows 'with x as (select id from t where a = ?) select * from x where id > ?' 10 1)"
     assert_contains "$(qs_rows 'with recursive x(i) as (select 1 union all select i + 1 from x where i < 3) select * from x')" "this driver does not run recursive WITH queries"
+}
+
+test_sql_with_select_reads_while_sqlite3_writes() {
+    qs_fixture_joins
+    # a WITH ... SELECT takes SHARED, as a SELECT does: sqlite3's RESERVED does not hold it up,
+    # and in a deferred transaction the write after it fails at once
+    local before writer start out
+    before=$(qs3 "SELECT count(*) FROM t")
+    { echo "BEGIN IMMEDIATE; INSERT INTO t (a) VALUES (1);"; sleep 2; echo 'COMMIT;'; } | sqlite3 "$QS_DB" &
+    writer=$!
+    sleep 0.3
+    start=$(date +%s%N)
+    assert_equals "$before" "$(qs_rows "with x as (select id from t) select count(*) from x")"
+    out=$(qs_artisan db:query "begin; with x as (select 1) select * from x; insert into t (a) values (2); commit" 2>&1)
+    assert_contains "$out" "SQLSTATE[HY000]: General error: 5 database is locked (Connection: sqlite, SQL: insert into t (a) values (2))"
+    [ $(( ($(date +%s%N) - start) / 1000000 )) -lt 1500 ] || fail 'the read waited'
+    wait $writer
+    assert_equals "$((before + 1))" "$(qs3 "SELECT count(*) FROM t")"
 }

@@ -764,7 +764,7 @@ The transaction calls count levels as Laravel does. The first `beginTransaction(
 
 A `FROM` item is a table or a `(SELECT ...)`, either with an optional alias. Items are joined by a comma, `[INNER] JOIN`, `LEFT [OUTER] JOIN` or `CROSS JOIN`, any of them `NATURAL`, with `ON expr` or `USING (column, ...)`. In a compound `SELECT`, the `ORDER BY` and `LIMIT` after the last `SELECT` apply to the whole result, and its `ORDER BY` names result columns: by number, by alias, or by the column a result column is.
 
-A `SELECT`, `UPDATE` or `DELETE`, and any subquery, may begin with `WITH [RECURSIVE] name [(column, ...)] AS [[NOT] MATERIALIZED] (SELECT ...), ...`. Each such table can be used in `FROM`, by the statement and by the other tables of its `WITH`, as a `(SELECT ...)` there would be.
+A `SELECT`, `INSERT`, `UPDATE` or `DELETE`, the `SELECT` of an `INSERT ... SELECT`, and any subquery, may begin with `WITH [RECURSIVE] name [(column, ...)] AS [[NOT] MATERIALIZED] (SELECT ...), ...`. Each such table can be used in `FROM`, by the statement and by the other tables of its `WITH`, as a `(SELECT ...)` there would be.
 
 Column constraints are `PRIMARY KEY [ASC|DESC] [AUTOINCREMENT]`, `NOT NULL`, `UNIQUE`, `CHECK (expr)`, `REFERENCES table [(column, ...)]` with its actions, and `DEFAULT` with a literal, `CURRENT_TIMESTAMP`, `CURRENT_DATE`, `CURRENT_TIME` or an expression in parentheses. Table constraints are `PRIMARY KEY (...)`, `UNIQUE (...)`, `CHECK (expr)` and `FOREIGN KEY (column, ...) REFERENCES ...`. Any constraint may be named with `CONSTRAINT name`. A column's declared type gives it an affinity by SQLite's rules. Names may be bare or quoted with `"`, `` ` `` or `[]`, and a table may be written as `main.table`.
 
@@ -836,7 +836,7 @@ Views and triggers are not rewritten. An `ALTER TABLE` that SQLite would carry i
 - `OR REPLACE` deletes the rows that hold a conflicting key, running their foreign key actions, then writes the new row. A `NULL` for a `NOT NULL` column takes the column's default instead. The deleted rows are not counted as changes.
 - `OR ABORT`, the default, undoes the whole statement. `OR FAIL` keeps the rows written before the failing one. `OR ROLLBACK` also rolls back the transaction the statement is in.
 - `ON CONFLICT (columns) DO NOTHING` or `DO UPDATE SET column = expr, ... [WHERE expr]` names the rowid, the primary key or a `UNIQUE` index by its columns. A clause with no columns covers every constraint that no earlier clause names. Clauses may follow one another, and each conflict is handled by the first clause that names it.
-- In `DO UPDATE`, `excluded.column` is the value the new row would have had, and a column, or one qualified by the table's name or its `AS` alias, is the row already there. A `DO UPDATE` counts as a change but does not set the last insert rowid.
+- In `DO UPDATE`, and in its subqueries, `excluded.column` is the value the new row would have had, and a column, or one qualified by the table's name or its `AS` alias, is the row already there. A `DO UPDATE` counts as a change but does not set the last insert rowid.
 - `INSERT ... SELECT` reads every row of the `SELECT` before it writes the first, so a table can be copied into itself. As in SQLite, such a `SELECT` needs a `WHERE` clause, if only `WHERE true`, before `ON CONFLICT`, or `ON` is read as part of a join.
 - `DEFAULT VALUES` writes a row of defaults.
 
@@ -964,7 +964,7 @@ This runs the whole suite against SQLite. The three tests that edit `users.db` b
 - transactions and nested savepoints that are committed, rolled back and released, statements that fail inside them, and locking against a `sqlite3` process that holds a transaction open;
 - `CHECK` constraints, every foreign key action, deferred keys, the `PRAGMA`s, and `DB_FOREIGN_KEYS`;
 - the four `ALTER TABLE` forms, their restrictions, rows written before an `ADD COLUMN`, and a running application whose schema changes under it;
-- every `OR` action, `ON CONFLICT` clauses alone and in sequence, `excluded`, `INSERT ... SELECT`, `DEFAULT VALUES`, `REPLACE` running foreign key actions, and several processes upserting the same keys at once.
+- every `OR` action, `ON CONFLICT` clauses alone and in sequence, `excluded`, `DO UPDATE` and `DEFAULT` expressions with arithmetic, functions and subqueries, `INSERT ... SELECT`, `DEFAULT VALUES`, `REPLACE` running foreign key actions, and several processes upserting the same keys at once.
 
 `DbFacadeTest.sh` calls the example routes in `DirectoryController.s` and compares their JSON with what `sqlite3 -json` prints. It checks in the file what each transaction committed or took back, and that a lock is tried again and then given up on. On the flat-file driver it checks that both routes are a `500` that says why.
 

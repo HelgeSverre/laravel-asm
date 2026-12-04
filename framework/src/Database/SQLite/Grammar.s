@@ -670,16 +670,40 @@ fn px_kw_select
         kw      "WITH"
 9:      ret_fn
 
-// px_with_statement(): a statement's WITH, after the keyword. SELECT, INSERT, UPDATE or DELETE
-// must follow.
+// px_select_with(x0 stmt): [WITH ...] SELECT ... into the statement, as INSERT ... SELECT reads
+// it; its WITH tables are its own
+fn px_select_with
+        save    x19, x20
+        mov     x19, x0
+        la      x9, px_cte
+        ldr     x20, [x9]
+        accept  "WITH"
+        cbz     x0, 1f
+        bl      px_with
+1:      expect  "SELECT"
+        mov     x0, x19
+        bl      px_select
+        la      x9, px_cte
+        str     x20, [x9]
+        restore x19, x20
+        ret_fn
+
+// px_with_statement(): a statement's WITH, after the keyword. SELECT, INSERT, REPLACE, UPDATE or
+// DELETE must follow.
 fn px_with_statement
         bl      px_with
-        kw      "CREATE"
-        cbnz    x0, 1f
-        kw      "DROP"
-        cbnz    x0, 1f
-        ret_fn
-1:      bl      px_syntax
+        kw      "SELECT"
+        cbnz    x0, 9f
+        kw      "INSERT"
+        cbnz    x0, 9f
+        kw      "REPLACE"
+        cbnz    x0, 9f
+        kw      "UPDATE"
+        cbnz    x0, 9f
+        kw      "DELETE"
+        cbnz    x0, 9f
+        bl      px_syntax
+9:      ret_fn
 
 // px_with(): [RECURSIVE] name [(column, ...)] AS [[NOT] MATERIALIZED] (SELECT ...), ... after
 // WITH. Each body is parsed once here, to check it and count its parameters, without using any

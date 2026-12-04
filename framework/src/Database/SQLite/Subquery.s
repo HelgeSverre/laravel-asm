@@ -163,7 +163,8 @@ fn qs_vector
 
 // qs_outer_name(x0 name node) -> x0 = 1 if, inside a subquery of an UPDATE or DELETE, no SELECT
 // has the name but the table written does: the node reads that table's row (ex_row from 0, as
-// the single-table path loads it), and every SELECT out to the statement is correlated
+// the single-table path loads it), or it is excluded.column in a DO UPDATE (at UP_XBASE); and
+// every SELECT out to the statement is correlated
 fn qs_outer_name
         save    x19, x20
         save    x21, x22
@@ -206,7 +207,13 @@ fn qs_outer_name
         b       3b
 4:      mov     x0, #1
         b       9f
-8:      mov     x0, #0
+8:      mov     x0, x19                 // excluded.column, in DO UPDATE (Upsert.s)
+        bl      up_excluded
+        cbz     x0, 9f
+        la      x9, qx_curq
+        ldr     x9, [x9]
+        mov     x10, #1
+        b       3b
 9:      restore x21, x22
         restore x19, x20
         ret_fn
