@@ -65,6 +65,26 @@ if [ -x build/armtisan ]; then
         bad=$((bad + 1))
     fi
 
+    # The console kernel enters a command with a br, as the router enters a controller: each
+    # handler in the commands table (40-byte entries, the handler at +16) must start with bti j
+    cmdbad=$(objcopy -O binary --only-section=commands build/armtisan /dev/stdout | od -An -v -t x8 |
+        tr -s ' ' '\n' | grep . | awk 'NR % 5 == 3 { sub(/^0+/, ""); print }' |
+        awk 'NR == FNR { want[$1] = 1; next }
+            /^[0-9a-f]+ <.*>:$/ { a = $1; sub(/^0+/, "", a); name = $2; next }
+            name != "" && /^ +[0-9a-f]+:/ {
+                if (a in want) { ins = $0; sub(/^ +[0-9a-f]+:[ \t]+/, "", ins); gsub(/[ \t]+/, " ", ins); seen[a] = 1
+                                 if (ins !~ /^bti jc?( |$)/) print name }
+                name = ""
+            }
+            END { for (a in want) if (!(a in seen)) print "0x" a }' - <(objdump -d --no-show-raw-insn build/armtisan))
+    ncmd=$(( $(objcopy -O binary --only-section=commands build/armtisan /dev/stdout | wc -c) / 40 ))
+    if [ -z "$cmdbad" ]; then
+        printf '  %s commands; every one leads to a bti j.\n' "$ncmd"
+    else
+        printf '  \e[31m⨯\e[0m commands whose handler does not start with bti j: %s\n' "$(paste -sd' ' - <<< "$cmdbad")"
+        bad=$((bad + 1))
+    fi
+
     unguarded=$(build/armtisan route:list | sed 's/\x1b\[[0-9;]*m//g' | grep ' no bti j$' | grep -v ' DebugController@unguarded ')
     if [ -z "$unguarded" ]; then
         printf '  Every route leads to a bti j, apart from GET /bti, which shows what happens when one does not.\n'

@@ -102,7 +102,7 @@ fn out_action
         restore x19, x20
         ret_fn
 
-fn RouteListCommand_handle
+controller RouteListCommand_handle
         save    x19, x20
         save    x21, x22
         save    x23, x24
