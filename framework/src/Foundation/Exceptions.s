@@ -10,7 +10,9 @@
 // In a request, the handler renders the error page and lands back in kernel_handle by
 // resetting sp to abort_sp: a longjmp, without the jmp_buf. Code that wants to survive a throw
 // of its own (queue:work, around each job) sets catch_pc, catch_sp and catch_fp: the handler
-// lands there instead, with the status in x0, and clears catch_pc. That is the try/catch.
+// lands there instead, with the status in x0, and clears catch_pc. That is the try/catch. A
+// catch that keeps the previous catch_* aside and puts them back can nest, and throw the
+// exception on with exception_rethrow (DB::transaction does).
 
         .include "framework/include/laravel.inc"
 
@@ -18,6 +20,7 @@
         .set UC_SP, 432
         .set UC_PC, 440
         .set UC_PSTATE, 448
+        .set UC_CTX_SIZE, 464
         .set SI_ADDR, 16
 
         .set KIND_UDF, 1
@@ -44,6 +47,10 @@ catch_pc:       .skip 8                 // where a throw lands, or 0 for the def
 catch_sp:       .skip 8                 // the stack pointer it lands with
         .global catch_fp
 catch_fp:       .skip 8                 // and the frame pointer: right after catch_sp, for one ldp
+        .global catch_quiet
+catch_quiet:    .skip 8                 // 1: a dd() that lands in the catch is not dumped there
+        .balign 16
+exc_ctx:        .skip UC_CTX_SIZE       // the ucontext up to the registers' end, copied
 
         .text
 
@@ -112,7 +119,6 @@ fn exception_handler
         cbnz    x9, .Ldouble_fault
         mov     x9, #1
         str     x9, [x22]
-        bl      sqlite_abort_cleanup    // no lock or half-written journal outlives the request
 
         ldr     x23, [x21, #UC_PC]
         la      x9, exc_pc
@@ -120,8 +126,13 @@ fn exception_handler
         ldr     x9, [x20, #SI_ADDR]
         la      x10, exc_addr
         str     x9, [x10]
+        la      x0, exc_ctx             // the registers, kept: a rethrow may dump them later,
+        mov     x1, x21                 // after this frame is gone
+        mov     x2, #UC_CTX_SIZE
+        bl      memcpy
         la      x9, exc_uctx
-        str     x21, [x9]
+        la      x10, exc_ctx
+        str     x10, [x9]
 
         mov     x24, #500               // status
         mov     x25, #KIND_SEGV
@@ -143,12 +154,23 @@ fn exception_handler
         la      x9, exc_kind
         str     x25, [x9]
 
+.Lthrow:                                // x24 the status, x25 the kind (exception_rethrow too)
+        la      x9, catch_pc            // no lock or half-written journal outlives the request;
+        ldr     x0, [x9]                // a transaction that a catch takes the throw into stays
+        cmp     x0, #0
+        cset    x0, ne
+        bl      sqlite_abort_cleanup
+
         la      x9, catch_pc            // inside a try: land there
         ldr     x26, [x9]
         cbz     x26, 12f
         str     xzr, [x9]               // a catch takes one throw
-        cmp     x25, #KIND_DD           // dd() still dumps, to stdout
-        b.ne    11f
+        la      x9, catch_quiet
+        ldr     x10, [x9]
+        str     xzr, [x9]
+        cmp     x25, #KIND_DD           // dd() still dumps, to stdout, unless the catch only
+        b.ne    11f                     // cleans up and throws on (DB::transaction)
+        cbnz    x10, 11f
         bl      render_dump_text
         mov     x0, #1
         bl      out_flush
@@ -245,6 +267,19 @@ fn exception_handler
         b       .Lland
 7:      mov     x0, #70
         syscall SYS_exit_group
+
+// exception_rethrow(): throw; inside a catch. The exception that landed there goes on as it was,
+// status, kind and registers, to the catch the code had before it set its own, or to the
+// default handling. Never returns.
+fn exception_rethrow
+        la      x9, in_exception
+        mov     x10, #1
+        str     x10, [x9]
+        la      x9, exc_status
+        ldr     x24, [x9]
+        la      x9, exc_kind
+        ldr     x25, [x9]
+        b       .Lthrow
 
 // out_flush(x0 fd): write out_buf to fd, then empty it
 fn out_flush

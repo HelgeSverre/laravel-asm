@@ -141,6 +141,7 @@ All of the configuration lives in `.env`. The process environment wins over the 
 | `SESSION_LOTTERY` | `2`     | Requests in a hundred that sweep expired session files: Laravel's `[2, 100]` lottery.         |
 | `DB_CONNECTION` | (unset) | Unset: one file of fixed-width records per table. `sqlite`: every table in one SQLite database. See [SQLite](#sqlite). |
 | `DB_DATABASE` | `storage/database/database.sqlite` | The SQLite database file, used when `DB_CONNECTION=sqlite`. |
+| `DB_FOREIGN_KEYS` | `true` | Whether SQLite enforces foreign keys: `PRAGMA foreign_keys` at the start of every request and job. `false`, `0`, `null` or an empty value turn it off, as in Laravel. |
 
 ### Next Steps
 
@@ -669,7 +670,7 @@ Rows inserted by another client appear in `User::all()` and `User::find()`. Colu
 
 #### Running SQL
 
-`./armtisan db:query` runs one statement through the same engine and prints the result. Each argument after the statement is bound, as text, to the next `?`:
+`./armtisan db:query` runs SQL through the same engine and prints the result. Each argument after the SQL is bound, as text, to the next `?`:
 
 ```bash
 ./armtisan db:query 'select id, name, email from users where name like ? order by name limit 3' 'a%'
@@ -684,21 +685,83 @@ Rows inserted by another client appear in `User::all()` and `User::find()`. Colu
 +----+--------------+------------------+
 ```
 
-`INSERT`, `UPDATE` and `DELETE` print the number of rows they changed. After a `CREATE` or `DROP`, every running worker sees the new schema at its next statement.
+`INSERT`, `UPDATE` and `DELETE` print the number of rows they changed. After a `CREATE`, `DROP` or `ALTER TABLE`, every running worker sees the new schema at its next statement.
+
+Statements separated by `;` run in turn, as `sqlite3` runs a file. A statement that fails prints its error and the ones after it still run, but the exit code is 1. Each statement takes as many of the bindings as its highest `?` number, in order. A transaction left open at the end is rolled back:
+
+```bash
+./armtisan db:query 'begin; update users set name = ? where id = 1; update users set name = ? where id = 2; commit' 'Ada' 'Alan'
+```
+
+#### The DB Facade
+
+The `DB` facade runs raw SQL from a controller, a job or a command, with `DB_CONNECTION=sqlite`. On the flat-file driver every call is a `500` that says why. Bindings are made one at a time with `bind`, before the call that takes them, in the order of the array Laravel would take:
+
+```asm
+// app/Http/Controllers/Api/DirectoryController.s
+
+// GET /api/directory?after=3
+//
+//   return [
+//       'total' => DB::scalar('select count(*) from users'),
+//       'users' => DB::select('select id, name, email from users where id > ? order by id limit 5',
+//                             [$request->integer('after')]),
+//   ];
+controller Api_DirectoryController_index
+        save    x19, x20
+        db      scalar, "select count(*) from users"
+        mov     x19, x1                 // x0 = the type, x1 = the integer
+        input   "after"
+        cbz     x0, 1f
+        bl      dec_to_u64
+        cbnz    x1, 2f
+1:      mov     x0, #0
+2:      bind    int
+        db      select, "select id, name, email from users where id > ? order by id limit 5"
+        mov     x20, x0                 // x0 = the rows, x1 = how many
+        bl      response_json
+        out     "{\"total\":"
+        mov     x0, x19
+        bl      out_u64
+        out     ",\"users\":"
+        mov     x0, x20
+        bl      db_json                 // as Laravel writes an array of rows
+        mov     w0, #'}'
+        bl      out_char
+        restore x19, x20
+        ret_fn
+```
+
+| Laravel                                          | Laravel for AArch64                                                                     |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| `DB::select($sql, $bindings)`                    | `db select, "..."` → `x0` = the rows, `x1` = how many. `db_json` writes them out.       |
+| `DB::selectOne($sql, $bindings)`                 | `db selectOne, "..."` → `x0` = the rows, `x1` = 0 or 1. `db_first_json` writes the row or `null`. |
+| `DB::scalar($sql, $bindings)`                    | `db scalar, "..."` → `x0` = the type, `x1` = the integer or a pointer, `x2` = the length |
+| `DB::insert()`, `DB::update()`, `DB::delete()`   | `db insert, "..."` and so on → `x0` = the rows changed                                  |
+| `DB::statement($sql)`                            | `db statement, "..."`                                                                   |
+| `[$id, $email, null]`                            | `bind int`, `bind text`, `bind null`, one per `?`, with the value in `x0` (and `x1`)    |
+| `DB::beginTransaction()`, `DB::commit()`, `DB::rollBack()` | `db beginTransaction`, `db commit`, `db rollBack`                             |
+| `DB::transactionLevel()`                         | `db transactionLevel` → `x0`                                                            |
+| `DB::transaction(fn () => ..., 3)`               | `db transaction, callback, 3`, which hands `x2` to the callback in `x0`, as its `use` |
+
+The transaction calls count levels as Laravel does. The first `beginTransaction()` is `BEGIN`, one inside it is `SAVEPOINT trans2`, then `trans3`, and so on. `commit()` commits at level 1 and only counts down inside it. `rollBack()` is `ROLLBACK` at level 1 and `ROLLBACK TO SAVEPOINT` inside. `transaction()` runs the callback inside a catch: an `abort` or a failed statement rolls back that level and goes on to the caller, and a `database is locked` is tried again while attempts are left. `POST /api/directory/swap-emails` swaps the emails of two users in one transaction, with another inside it. A `404` for the second user, after the first has been changed, takes all of it back. The rows a call returns live in the request's arena, like every other string the request makes.
 
 #### Supported SQL
 
 | Statement      | Syntax                                                                                                   |
 | -------------- | -------------------------------------------------------------------------------------------------------- |
 | `SELECT`       | `SELECT [ALL] result, ... [FROM table [[AS] alias]] [WHERE expr] [ORDER BY expr [ASC \| DESC], ...] [LIMIT expr [OFFSET expr]]`, where a result is `*` or `expr [[AS] alias]`, and `LIMIT m, n` is also accepted |
-| `INSERT`       | `INSERT INTO table [(column, ...)] VALUES (expr, ...), ...`                                              |
+| `INSERT`       | `INSERT [OR action] INTO table [AS alias] [(column, ...)] source [ON CONFLICT ...]`, where the source is `VALUES (expr, ...), ...`, a `SELECT` or `DEFAULT VALUES`, and the action is `ABORT`, `FAIL`, `IGNORE`, `REPLACE` or `ROLLBACK`. `REPLACE INTO` is `INSERT OR REPLACE INTO`. See [Upserts](#upserts). |
 | `UPDATE`       | `UPDATE table SET column = expr, ... [WHERE expr]`                                                       |
 | `DELETE`       | `DELETE FROM table [WHERE expr]`                                                                         |
 | `CREATE TABLE` | `CREATE TABLE [IF NOT EXISTS] table (column [type] [constraint ...], ... [, table-constraint, ...])`     |
 | `CREATE INDEX` | `CREATE [UNIQUE] INDEX [IF NOT EXISTS] index ON table (column, ...)`                                     |
 | `DROP`         | `DROP TABLE [IF EXISTS] table` and `DROP INDEX [IF EXISTS] index`                                        |
+| `ALTER TABLE`  | `ALTER TABLE table RENAME TO name`, `RENAME [COLUMN] column TO name`, `ADD [COLUMN] column-definition` and `DROP [COLUMN] column`. See [ALTER TABLE](#alter-table). |
+| Transactions   | `BEGIN [DEFERRED \| IMMEDIATE \| EXCLUSIVE] [TRANSACTION]`, `COMMIT` or `END [TRANSACTION]`, `ROLLBACK [TRANSACTION] [TO [SAVEPOINT] name]`, `SAVEPOINT name` and `RELEASE [SAVEPOINT] name`. See [Transactions](#transactions). |
+| `PRAGMA`       | `PRAGMA [main.]name [= value \| (value)]`: `foreign_keys`, `table_info(table)`, `index_list(table)` and `foreign_key_list(table)`, with the columns SQLite gives them. Any other pragma returns no rows, as SQLite does with a pragma it does not know. |
 
-Column constraints are `PRIMARY KEY [ASC|DESC] [AUTOINCREMENT]`, `NOT NULL`, `UNIQUE`, and `DEFAULT` with a literal, `CURRENT_TIMESTAMP`, `CURRENT_DATE` or `CURRENT_TIME`. Table constraints are `PRIMARY KEY (...)` and `UNIQUE (...)`. A column's declared type gives it an affinity by SQLite's rules. Names may be bare or quoted with `"`, `` ` `` or `[]`, and a table may be written as `main.table`.
+Column constraints are `PRIMARY KEY [ASC|DESC] [AUTOINCREMENT]`, `NOT NULL`, `UNIQUE`, `CHECK (expr)`, `REFERENCES table [(column, ...)]` with its actions, and `DEFAULT` with a literal, `CURRENT_TIMESTAMP`, `CURRENT_DATE`, `CURRENT_TIME` or an expression in parentheses. Table constraints are `PRIMARY KEY (...)`, `UNIQUE (...)`, `CHECK (expr)` and `FOREIGN KEY (column, ...) REFERENCES ...`. Any constraint may be named with `CONSTRAINT name`. A column's declared type gives it an affinity by SQLite's rules. Names may be bare or quoted with `"`, `` ` `` or `[]`, and a table may be written as `main.table`.
 
 Expressions are made of:
 
@@ -721,6 +784,56 @@ Values are compared as SQLite compares them:
 
 Errors are SQLite's, for example `no such column: nmae`, `near "group": syntax error` or `1st ORDER BY term out of range - should be between 1 and 3`.
 
+#### Constraints and Foreign Keys
+
+A row is checked in the order SQLite checks it, `NOT NULL`, then `CHECK`, then the rowid and `UNIQUE`, then foreign keys, and a violation fails with SQLite's message: `NOT NULL constraint failed: users.name`, `CHECK constraint failed: positive`, `UNIQUE constraint failed: users.email` or `FOREIGN KEY constraint failed`. An unnamed `CHECK` is named by its expression as written. A `CHECK` that comes out `NULL` passes.
+
+Foreign keys are enforced unless `DB_FOREIGN_KEYS` turns them off, as in Laravel. `PRAGMA foreign_keys = OFF` turns them off for the rest of the request, job or `db:query` script, and inside a transaction it does nothing, as in SQLite.
+
+- A child row needs its parent row, unless a column of its key is `NULL`.
+- Deleting a parent row or changing its key runs the `ON DELETE` or `ON UPDATE` action: `NO ACTION` (the default), `RESTRICT`, `CASCADE`, `SET NULL` or `SET DEFAULT`. The rows an action changes are checked against their own table's constraints and foreign keys in turn.
+- Violations are counted over the whole statement, as SQLite counts them, so a statement may break a key and mend it before it ends. `RESTRICT` fails at once.
+- A `DEFERRABLE INITIALLY DEFERRED` key is counted over the transaction instead. `COMMIT` fails while a violation is left, and the transaction stays open to be fixed or rolled back.
+- The parent key must be the parent table's `INTEGER PRIMARY KEY` or columns with a unique index. Otherwise a write that needs it fails with `foreign key mismatch - "books" referencing "authors"`, as in SQLite.
+- Child rows are found through an index whose first columns are the child key, or by reading the whole child table when there is none.
+
+`$table->foreignId('user_id')->constrained()->cascadeOnDelete()` in a migration becomes `foreign key("user_id") references "users"("id") on delete cascade` in the `create table` statement, and the driver enforces it from there.
+
+#### ALTER TABLE
+
+`ALTER TABLE` edits the `CREATE` statements stored in `sqlite_schema` token by token, the way SQLite 3.45 edits them, so `sqlite3`'s `.schema` shows the same text whichever of the two ran the statement:
+
+| Statement                 | Changes                                                                                         |
+| ------------------------- | ----------------------------------------------------------------------------------------------- |
+| `RENAME TO name`          | The table's schema row, its indexes' rows, its `sqlite_sequence` row and every `REFERENCES` to it in other tables |
+| `RENAME COLUMN a TO b`    | The column's name in its definition, keys, `CHECK`s and foreign keys, in the table's indexes and in other tables' `REFERENCES t (a)` |
+| `ADD COLUMN definition`   | The definition is added after the last column. Rows already written keep their shorter records and read the new column's `DEFAULT`. |
+| `DROP COLUMN a`           | The definition is taken out, and every row is written again without the column                 |
+
+The restrictions are SQLite's, with its messages. An added column cannot be `PRIMARY KEY` or `UNIQUE`. While the table has rows, it cannot be `NOT NULL` with a `NULL` default, have a default that is not constant, such as `CURRENT_TIMESTAMP`, or be a `REFERENCES` column with a default other than `NULL`, and its `CHECK` must hold for the rows already there. A column cannot be dropped while it is in the primary key, a `UNIQUE` constraint or an index, or is used by a `CHECK` or `FOREIGN KEY` constraint outside its own definition. Laravel's `$table->integer('votes')->default(0)` in `Schema::table()` becomes `alter table "users" add column "votes" integer not null default '0'`.
+
+Views and triggers are not rewritten. An `ALTER TABLE` that SQLite would carry into a view or a trigger is refused instead, with a `500` that names it: `this driver cannot alter t: it does not rewrite the view vv, which uses it`. A column added with `COLLATE` or as a generated column is refused the same way, since the driver could not write to the table afterwards. Each `ALTER TABLE` changes the schema cookie, so running workers and other clients read the new schema at their next statement, and inside a transaction it is rolled back with the rest.
+
+#### Upserts
+
+`INSERT` takes SQLite's conflict clauses. They are what Laravel's query builder writes for `insertOrIgnore()`, `upsert()` and `insertUsing()`, and `db insert` runs them:
+
+| Laravel                                                  | SQL                                                                                                       |
+| -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `DB::table('users')->insertOrIgnore($rows)`              | `insert or ignore into "users" ("email", "name") values (?, ?), (?, ?)`                                   |
+| `DB::table('users')->upsert($rows, ['email'], ['name'])` | `insert into "users" ("email", "name") values (?, ?), (?, ?) on conflict ("email") do update set "name" = "excluded"."name"` |
+| `DB::table('archive')->insertUsing(['email'], $query)`   | `insert into "archive" ("email") select "email" from "users" where "id" < ?`                              |
+
+- `OR IGNORE` skips a row that breaks a `NOT NULL`, `CHECK`, rowid or `UNIQUE` constraint and goes on with the next.
+- `OR REPLACE` deletes the rows that hold a conflicting key, running their foreign key actions, then writes the new row. A `NULL` for a `NOT NULL` column takes the column's default instead. The deleted rows are not counted as changes.
+- `OR ABORT`, the default, undoes the whole statement. `OR FAIL` keeps the rows written before the failing one. `OR ROLLBACK` also rolls back the transaction the statement is in.
+- `ON CONFLICT (columns) DO NOTHING` or `DO UPDATE SET column = expr, ... [WHERE expr]` names the rowid, the primary key or a `UNIQUE` index by its columns. A clause with no columns covers every constraint that no earlier clause names. Clauses may follow one another, and each conflict is handled by the first clause that names it.
+- In `DO UPDATE`, `excluded.column` is the value the new row would have had, and a column, or one qualified by the table's name or its `AS` alias, is the row already there. A `DO UPDATE` counts as a change but does not set the last insert rowid.
+- `INSERT ... SELECT` reads every row of the `SELECT` before it writes the first, so a table can be copied into itself. As in SQLite, such a `SELECT` needs a `WHERE` clause, if only `WHERE true`, before `ON CONFLICT`, or `ON` is read as part of a join.
+- `DEFAULT VALUES` writes a row of defaults.
+
+`AUTOINCREMENT` follows SQLite through all of these: a row that `OR IGNORE` or `DO NOTHING` skips after it was given a rowid still moves `sqlite_sequence` on.
+
 #### Query Planning
 
 A statement is parsed into a tree, and a tree-walking executor runs it. The planner looks at the terms of the `WHERE` clause that are joined by `AND` and compare a column with a constant or a parameter using `=`. From them it picks one access path:
@@ -733,7 +846,7 @@ The whole `WHERE` clause is then evaluated against each row that the access path
 
 #### Indexes
 
-`INSERT`, `UPDATE` and `DELETE` keep every index on the table up to date, in SQLite's index record format: the indexed columns followed by the rowid. An `UPDATE` that leaves an index's columns unchanged does not touch that index. Unique indexes, `UNIQUE` columns, the rowid and `NOT NULL` are enforced. As in SQLite, `NULL` values never conflict in a unique index:
+`INSERT`, `UPDATE` and `DELETE` keep every index on the table up to date, in SQLite's index record format: the indexed columns followed by the rowid. An `UPDATE` that leaves an index's columns unchanged does not touch that index. Unique indexes, `UNIQUE` columns and the rowid are enforced, along with the constraints in [Constraints and Foreign Keys](#constraints-and-foreign-keys). As in SQLite, `NULL` values never conflict in a unique index:
 
 ```
 SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: users.email (Connection: sqlite, SQL: insert into "users" ...)
@@ -745,7 +858,7 @@ Rows and index keys too large for their page continue on overflow pages, which a
 
 #### Statement Cache
 
-Each worker keeps the statements it has parsed, keyed by their SQL text, the way PDO keeps prepared statements. A repeated `find()` is parsed and planned once per worker and only executed after that. The cache holds up to 128 statements. It is emptied when it is full, and whenever the schema cookie in the database header changes, which every `CREATE`, `DROP` and `ALTER TABLE` does, whether it comes from this application or from another client. `CREATE` and `DROP` statements are not cached.
+Each worker keeps the statements it has parsed, keyed by their SQL text, the way PDO keeps prepared statements. A repeated `find()` is parsed and planned once per worker and only executed after that. The cache holds up to 128 statements. It is emptied when it is full, and whenever the schema cookie in the database header changes, which every `CREATE`, `DROP` and `ALTER TABLE` does, whether it comes from this application or from another client. Only `SELECT`, `INSERT`, `UPDATE` and `DELETE` statements are cached.
 
 #### The File Format
 
@@ -756,26 +869,46 @@ Each worker keeps the statements it has parsed, keyed by their SQL text, the way
 | Index b-trees    | The same operations on index pages, whose cells hold the key and the rowid.                                  |
 | Overflow pages   | Read, written and freed, for table rows and for index keys.                                                  |
 | Freelist         | Freed pages are added to the freelist and reused before the file grows.                                      |
-| Schema           | `sqlite_schema` rows are added by `CREATE` and removed by `DROP`, with the statement text stored the way SQLite stores it. |
+| Schema           | `sqlite_schema` rows are added by `CREATE`, edited by `ALTER TABLE` and removed by `DROP`, with the statement text stored the way SQLite stores it. |
 | Header           | The change counter, version-valid-for number, database size and schema cookie are updated on every write.   |
 | Locking          | SQLite's locking protocol: `fcntl` byte-range locks on the lock-byte page for `SHARED`, `RESERVED`, `PENDING` and `EXCLUSIVE`. A busy database is retried for five seconds. |
 | Rollback journal | The original pages are written to `<database>-journal` and synced before the database file is changed. Deleting the journal commits the transaction. A hot journal left by a crashed writer, whether this application or another client, is rolled back by the next transaction. |
 
-Every statement is its own transaction. A `SELECT` holds a `SHARED` lock while it runs. Other statements take `RESERVED`, write the journal, then take `EXCLUSIVE` while the database pages are written. A write returns only after the journal and the database file are synced to disk, so writes are bounded by the disk: on Graviton4 with an EBS gp3 volume, `POST /api/users` creates about 165 users per second on SQLite, against 28,365 on the flat-file driver, which does not sync.
+Outside `BEGIN` and `COMMIT`, every statement is its own transaction. A `SELECT` holds a `SHARED` lock while it runs. Other statements take `RESERVED`, write the journal, then take `EXCLUSIVE` while the database pages are written. A write returns only after the journal and the database file are synced to disk, so writes are bounded by the disk: on Graviton4 with an EBS gp3 volume, `POST /api/users` creates about 165 users per second on SQLite, against 28,365 on the flat-file driver, which does not sync.
 
 Each worker keeps the database file open between transactions, and keeps the pages it has read. At the start of every transaction it reads the 100-byte database header and compares the file change counter, page count and freelist fields with the values its cached pages were read under, the same check SQLite's pager makes. Every writer, including the `sqlite3` CLI, increments the change counter, so a change made by another connection is seen by the next request and the stale pages are read again. When nothing has changed, a `find()` reads only the header: the schema and the table's pages come from the cache. The page count is taken from the header rather than from the file's size. If the file at `DB_DATABASE` is deleted or replaced, for example renamed over, the worker notices at the start of the next transaction, when it compares the path's device and inode numbers with the open file's, and opens the path again.
 
+#### Transactions
+
+`BEGIN`, `COMMIT`, `ROLLBACK` and savepoints run as SQLite runs them, whether they come from `db:query`, from the [DB facade](#the-db-facade) or from the statements of a request:
+
+| Statement          | Effect                                                                                                   |
+| ------------------ | -------------------------------------------------------------------------------------------------------- |
+| `BEGIN [DEFERRED]` | No lock yet. The first statement that reads takes `SHARED`, and the first that writes takes `RESERVED`. |
+| `BEGIN IMMEDIATE`  | `RESERVED` at once. Other connections may still read.                                                    |
+| `BEGIN EXCLUSIVE`  | `EXCLUSIVE` at once. No other connection reads or writes until it ends.                                  |
+| `COMMIT`, `END`    | The journal, the `EXCLUSIVE` lock, the page writes and the syncs of a single statement, once for everything the transaction changed. |
+| `ROLLBACK`         | The changed pages are dropped. The database file never saw them.                                         |
+| `SAVEPOINT name`   | A point to roll back to. Outside a transaction it begins a deferred one.                                 |
+| `RELEASE name`     | Forgets the savepoint and every later one. Releasing the savepoint that began the transaction commits it. |
+| `ROLLBACK TO name` | Undoes everything since the savepoint, which stays open.                                                 |
+
+A transaction's changes stay in the worker's page cache until it commits, so other connections, `sqlite3` among them, go on reading the last committed state. Inside a transaction each statement runs in a savepoint of its own, as in SQLite: a statement that fails, for a constraint or for any other reason, undoes only its own changes, and the transaction stays open. A transaction never outlives the request or queued job that began it. When that ends, or aborts with nothing to catch it, whatever is still open is rolled back and its locks are released.
+
+The first lock is taken as a single statement takes it, waiting up to five seconds for a busy database. A later write that needs `RESERVED` while another connection holds it fails at once with `database is locked`, as in SQLite, because a connection that holds `SHARED` must not wait: the other writer may be waiting for it to finish. `BEGIN IMMEDIATE` takes the write lock at the start and avoids this, and `DB::transaction()` tries the whole callback again while it has attempts left. Errors are SQLite's, such as `cannot start a transaction within a transaction`, `cannot commit - no transaction is active` and `no such savepoint: s`.
+
 #### Limitations
 
-- The SQL is the subset described above. Joins, subqueries, `GROUP BY`, `HAVING`, `DISTINCT`, compound `SELECT`s, `CASE`, `CAST`, `COLLATE`, arithmetic and `||`, functions other than `count(*)`, `ALTER TABLE`, views, triggers, upserts, `RETURNING`, `PRAGMA` and `BEGIN`/`COMMIT` are refused with SQLite's error for them, such as `near "group": syntax error` or `no such function: upper`.
+- The SQL is the subset described above. Joins, subqueries, `GROUP BY`, `HAVING`, `DISTINCT`, compound `SELECT`s, `CASE`, `CAST`, `COLLATE`, arithmetic and `||`, functions other than `count(*)`, views, triggers, `RETURNING`, `UPDATE OR ...` and `SET (a, b) = ...` are refused with SQLite's error for them, such as `near "group": syntax error` or `no such function: upper`.
 - In assembly, the query builder is the set of calls in the first table. `where()` compares one string field for equality, and there is no general chain of `where`, `orderBy` and `limit` calls. `db:query` accepts the whole subset.
 - `save()` writes every field and `updated_at`, rather than only the attributes that changed.
 - Only `=` selects an index. Ranges, `IN` lists and `ORDER BY` do not use one, and every sort is done in memory.
-- A table is read-only to the driver when it has `CHECK` constraints, foreign keys, triggers, `STRICT`, `ON CONFLICT` clauses other than `ABORT`, `DEFAULT` expressions other than a literal or the current time, collations other than `BINARY`, or an index that is partial, on an expression, `DESC`, or in another collation. Writes to such a table are refused with a `500`, for example `this driver cannot write to users because of a trigger`, while reads still work. Tables `WITHOUT ROWID`, tables with generated columns, virtual tables and definitions the parser cannot read cannot be used at all.
+- A table is read-only to the driver when it has triggers, `STRICT`, `ON CONFLICT` clauses in its definition other than `ABORT`, a `CHECK` or `DEFAULT` expression the driver cannot evaluate, collations other than `BINARY`, or an index that is partial, on an expression, `DESC`, or in another collation. Writes to such a table are refused with a `500`, for example `this driver cannot write to users because of a trigger`, while reads still work. Tables `WITHOUT ROWID`, tables with generated columns, virtual tables and definitions the parser cannot read cannot be used at all.
 - Databases in WAL mode are refused (run `PRAGMA journal_mode=DELETE` to convert one), and databases with `auto_vacuum` enabled are read-only.
 - The flat-file driver does not enforce unique indexes.
 - The journal is synced once before the database file is written, and the database is synced before the journal is deleted. SQLite's default, `synchronous=FULL`, syncs the journal twice.
-- One write transaction can touch at most 2,048 pages (16 MiB of page buffers), including the pages kept from earlier transactions. At most 256 pages (2 MiB) are kept from one transaction to the next. A transaction that needs more is a `507`.
+- One write transaction can touch at most 2,048 pages (16 MiB of page buffers), including the pages kept from earlier transactions and the copies its savepoints keep. At most 256 pages (2 MiB) are kept from one transaction to the next. A transaction that needs more is a `507`. At most 4,096 savepoints can be open at once.
+- What a statement has to hold before it can go on is kept in the request's 4 MiB arena: the rows `ORDER BY` sorts, the rowids an `UPDATE` or `DELETE` changes, and the rows of an `INSERT ... SELECT`. A statement that needs more is a `507`.
 
 #### Errors
 
@@ -784,7 +917,9 @@ Each worker keeps the database file open between transactions, and keeps the pag
 | The database file does not exist           | `500`: Database file at path [storage/database/database.sqlite] does not exist. Ensure this is an absolute path to the database. |
 | The table does not exist                   | `500`: SQLSTATE[HY000]: General error: 1 no such table: users                                             |
 | A unique index already holds the value     | `500`: SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: users.email           |
-| Another connection holds the lock for more than five seconds | `500`: SQLSTATE[HY000]: General error: 5 database is locked                            |
+| A row has no parent row, or a parent row still has children | `500`: SQLSTATE[23000]: Integrity constraint violation: 19 FOREIGN KEY constraint failed  |
+| A `CHECK` constraint is false              | `500`: SQLSTATE[23000]: Integrity constraint violation: 19 CHECK constraint failed: positive               |
+| Another connection holds the lock for more than five seconds, or holds `RESERVED` when a transaction that has read needs it | `500`: SQLSTATE[HY000]: General error: 5 database is locked |
 | The file is not a valid database           | `500`: SQLSTATE[HY000]: General error: 11 database disk image is malformed                                |
 | A row is missing                           | `404`, as with the default driver                                                                        |
 
@@ -796,11 +931,20 @@ A message raised while a statement runs ends the way Laravel's `QueryException` 
 DB_CONNECTION=sqlite ./armtisan test
 ```
 
-This runs the whole suite against SQLite. The three tests that edit `users.db` byte by byte are skipped. Two files run with either setting. Each starts its own instance with `DB_CONNECTION=sqlite` and checks the database with the `sqlite3` CLI, using `PRAGMA integrity_check`, which also checks every index against its table.
+This runs the whole suite against SQLite. The three tests that edit `users.db` byte by byte are skipped. The SQL files below, all but `DbFacadeTest.sh`, run with either setting. Each runs its own database with `DB_CONNECTION=sqlite` and checks it with the `sqlite3` CLI, using `PRAGMA integrity_check`, which also checks every index against its table.
 
 `tests/Feature/SqlTest.sh` sends the same statements to `db:query` and to `sqlite3` on one database file and requires the same rows. The statements cover `WHERE` combinations, comparisons across types, `IN`, `LIKE` and `ESCAPE`, `IS NULL`, `BETWEEN`, `ORDER BY` on several columns in both directions, `LIMIT` and `OFFSET`, `count(*)`, bindings, and the error messages. The file also writes through indexes from both the application and `sqlite3`, compares the rows an index finds with those of a full scan (`INDEXED BY` against `NOT INDEXED`), and checks with `EXPLAIN QUERY PLAN` that `sqlite3` uses the indexes the application maintains. It covers unique indexes, overflow pages, tables whose columns are in another order, and the statement cache across a schema change.
 
 `tests/Feature/SqliteTest.sh` covers the file format: 20,000 inserts to a b-tree three levels deep, deletes spread across thousands of pages, a 512-byte-page database grown four levels deep and emptied again, `sqlite3` and the application writing at the same time, a `sqlite3` write between two requests to the same worker, a database file deleted or replaced under a running worker, and hot journals left by a killed `sqlite3` and by a killed application.
+
+`TransactionTest.sh`, `ConstraintTest.sh`, `AlterTest.sh` and `UpsertTest.sh` run each script through `db:query` on one copy of a database and through `sqlite3` on another, then require the two files to dump the same and to pass `PRAGMA integrity_check`. Error messages are compared with the ones `sqlite3` prints. They cover:
+
+- transactions and nested savepoints that are committed, rolled back and released, statements that fail inside them, and locking against a `sqlite3` process that holds a transaction open;
+- `CHECK` constraints, every foreign key action, deferred keys, the `PRAGMA`s, and `DB_FOREIGN_KEYS`;
+- the four `ALTER TABLE` forms, their restrictions, rows written before an `ADD COLUMN`, and a running application whose schema changes under it;
+- every `OR` action, `ON CONFLICT` clauses alone and in sequence, `excluded`, `INSERT ... SELECT`, `DEFAULT VALUES`, `REPLACE` running foreign key actions, and several processes upserting the same keys at once.
+
+`DbFacadeTest.sh` calls the example routes in `DirectoryController.s` and compares their JSON with what `sqlite3 -json` prints. It checks in the file what each transaction committed or took back, and that a lock is tried again and then given up on. On the flat-file driver it checks that both routes are a `500` that says why.
 
 Setting `DB_TEST_CRASH=1` makes a write transaction kill its own process right after it writes its first database page, which leaves a hot journal behind. The suite uses it to check that both `sqlite3` and the driver roll such a transaction back.
 
@@ -816,8 +960,15 @@ The driver lives in `framework/src/Database/SQLite/`:
 | `Schema.s`     | Tables and indexes read from `sqlite_schema`, and overflow payloads              |
 | `Exec.s`       | Name resolution, the planner, the executor and the statement cache               |
 | `Write.s`      | `INSERT`, `UPDATE` and `DELETE`, constraints, `sqlite_sequence`, `CREATE` and `DROP` |
+| `Upsert.s`     | `INSERT OR ...`, `REPLACE`, `ON CONFLICT`, `INSERT ... SELECT` and `DEFAULT VALUES` |
+| `Constraint.s` | `CHECK` constraints, foreign keys and their actions                              |
+| `Alter.s`      | `ALTER TABLE`                                                                    |
+| `Txn.s`        | `BEGIN`, `COMMIT`, `ROLLBACK` and savepoints                                     |
+| `Pragma.s`     | `PRAGMA`                                                                         |
 | `Record.s`     | Dates and times                                                                  |
 | `Connection.s` | The Eloquent calls as SQL, and the conversion between rows and structs           |
+
+The DB facade is `framework/src/Database/DB.s`, and `db:query` is `framework/src/Database/QueryCommand.s`.
 
 ---
 
@@ -1413,6 +1564,7 @@ Laravel for AArch64 is in **early development**.
 | `epoll` event loop                         | ✅ Shipped             |
 | SQLite driver                              | ✅ Shipped             |
 | SQL for the SQLite driver                  | ✅ Shipped             |
+| Transactions, foreign keys, `ALTER TABLE`, upserts, the `DB` facade | ✅ Shipped |
 | Authentication                             | ✅ Shipped             |
 | Queues                                     | ✅ Shipped             |
 | Branch Target Identification route guards  | 🗓️ Planned             |

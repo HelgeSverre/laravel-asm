@@ -5,8 +5,9 @@
 //
 // Every index of the table changes with its rows, in SQLite's index record format: the indexed
 // columns, then the rowid. A row is checked in full before anything is written: NOT NULL, the
-// rowid's uniqueness, then each UNIQUE index (a key with a NULL in it is never a duplicate). A
-// failed check aborts the statement, and the transaction's pages are dropped unwritten.
+// rowid's uniqueness, then each UNIQUE index, newest first (a key with a NULL in it is never a
+// duplicate). A failed check aborts the statement, and the transaction's pages are dropped
+// unwritten.
 //
 // AUTOINCREMENT keeps the largest rowid a table ever had in sqlite_sequence, as SQLite does, so
 // a rowid is never handed out twice. The DDL writes sqlite_schema rows as SQLite would, its
@@ -30,6 +31,7 @@ wr_now:         .skip 24
         .balign 16
 wr_sv:          .skip SV_SIZE * 8
 wr_kv:          .skip SV_SIZE * (SQ_MAXIDXCOL + 1)
+        .global wr_vals
 wr_vals:        .skip SV_SIZE * (SQ_MAXCOL + 1)
 wr_rid:         .skip SV_SIZE
 wr_rec:         .skip WR_RECMAX
@@ -319,7 +321,13 @@ fn wr_check
         bl      wr_constraint
 3:      add     x24, x24, #1
         b       1b
-4:      cbz     x23, 5f                 // the rowid
+4:      ldr     x9, [x19, #TB_nchk]     // CHECK constraints (Constraint.s)
+        cbz     x9, 41f
+        mov     x0, x19
+        mov     x1, x20
+        mov     x2, x21
+        bl      ck_row
+41:     cbz     x23, 5f                 // the rowid
         ldr     x0, [x19, #TB_root]
         mov     x1, x21
         mov     x2, #0
@@ -335,35 +343,60 @@ fn wr_check
         mov     x3, sp
         mov     x4, #1
         bl      wr_constraint
-5:      ldr     x24, [x19, #TB_index]
-6:      cbz     x24, 9f
+5:      mov     x0, x19                 // each UNIQUE index, newest first, as SQLite checks them
+        bl      wr_ix_count
+        mov     x25, x0
+6:      cbz     x25, 9f
+        sub     x25, x25, #1
+        mov     x0, x19
+        mov     x1, x25
+        bl      wr_ix_at
+        mov     x24, x0
         ldr     x9, [x24, #IX_unique]
-        cbz     x9, 7f
+        cbz     x9, 6b
         mov     x0, x24
         mov     x1, x20
         mov     x2, x21
         la      x3, wr_knew
         bl      ex_ixkey
-        cbnz    x2, 7f
+        cbnz    x2, 6b
         mov     x2, x1
         mov     x1, x0
         ldr     x0, [x24, #IX_root]
         ldr     x3, [x24, #IX_ncols]
         mov     x4, x22
         bl      ix_conflict
-        cbz     x0, 7f
+        cbz     x0, 6b
         lit     x0, x1, "UNIQUE"
         mov     x2, x19
         add     x3, x24, #IX_cols
         ldr     x4, [x24, #IX_ncols]
         bl      wr_constraint
-7:      ldr     x24, [x24, #IX_next]
-        b       6b
 9:      restore x25, x26
         restore x23, x24
         restore x21, x22
         restore x19, x20
         ret_fn
+
+// wr_ix_count(x0 table) -> x0 = its indexes
+leaf wr_ix_count
+        ldr     x9, [x0, #TB_index]
+        mov     x0, #0
+1:      cbz     x9, 9f
+        add     x0, x0, #1
+        ldr     x9, [x9, #IX_next]
+        b       1b
+9:      ret
+
+// wr_ix_at(x0 table, x1 n) -> x0 = its index n, oldest first (the schema's order). SQLite keeps
+// them newest first, and checks UNIQUE constraints in that order.
+leaf wr_ix_at
+        ldr     x0, [x0, #TB_index]
+1:      cbz     x1, 9f
+        ldr     x0, [x0, #IX_next]
+        sub     x1, x1, #1
+        b       1b
+9:      ret
 
 // wr_index_add(x0 table, x1 values, x2 rowid): the row's key into every index
 fn wr_index_add
@@ -581,7 +614,13 @@ fn wr_defaults
         add     x1, x22, #CO_dval
         svcopy  x21, x1
         b       8f
-3:      str     x9, [sp, #-16]!         // CURRENT_TIMESTAMP, CURRENT_DATE, CURRENT_TIME: UTC
+3:      cmp     x9, #DK_EXPR            // an expression: evaluated for each row
+        b.ne    31f
+        ldr     x0, [x22, #CO_dval + SV_i]
+        mov     x1, x21
+        bl      ex_eval
+        b       8f
+31:     str     x9, [sp, #-16]!         // CURRENT_TIMESTAMP, CURRENT_DATE, CURRENT_TIME: UTC
         bl      now
         la      x1, wr_now
         bl      sq_fmt_datetime
@@ -607,7 +646,11 @@ fn wr_defaults
 // ex_insert(x0 stmt) -> x0 = rows inserted. Without a rowid, a row gets one more than the
 // largest there is (and, with AUTOINCREMENT, than the largest there ever was).
 fn ex_insert
-        save    x19, x20
+        ldr     x9, [x0, #ST_ins]       // OR, SELECT, DEFAULT VALUES, ON CONFLICT (Upsert.s)
+        cbz     x9, 0f
+        bl      up_insert
+        ret_fn
+0:      save    x19, x20
         save    x21, x22
         save    x23, x24
         save    x25, x26
@@ -689,7 +732,15 @@ fn ex_insert
         mov     x3, x24
         mov     x4, x26
         bl      wr_check
-        la      x0, wr_vals
+        ldr     x9, [x20, #TB_nfk]      // foreign keys, its own or other tables' (Constraint.s)
+        ldr     x10, [x20, #TB_refs]
+        orr     x9, x9, x10
+        cbz     x9, 61f
+        mov     x0, x20
+        la      x1, wr_vals
+        mov     x2, x24
+        bl      fk_insert
+61:     la      x0, wr_vals
         mov     x1, x21
         mov     x2, x24
         bl      wr_cell
@@ -734,9 +785,23 @@ fn ex_update
         save    x25, x26
         save    x27, x28
         mov     x19, x0
+        bl      ex_rowids
+        b       .Lupd_start
+
+// ex_update_rows(x0 stmt, x1 rowids, x2 count) -> x0 = count: the statement's assignments on
+// those rows (a foreign key's ON DELETE or ON UPDATE action, Constraint.s)
+fn ex_update_rows
+        save    x19, x20
+        save    x21, x22
+        save    x23, x24
+        save    x25, x26
+        save    x27, x28
+        mov     x19, x0
+        mov     x0, x1
+        mov     x1, x2
+.Lupd_start:
         ldr     x20, [x19, #ST_table]
         ldr     x21, [x20, #TB_ncols]
-        bl      ex_rowids
         mov     x22, x0
         mov     x23, x1
         mov     x27, #0
@@ -815,7 +880,18 @@ fn ex_update
         cmp     x25, x24
         cset    x4, ne
         bl      wr_check
-        ldr     x26, [x20, #TB_index]   // the indexes whose key changed
+        ldr     x9, [x20, #TB_nfk]      // foreign keys (Constraint.s)
+        ldr     x10, [x20, #TB_refs]
+        orr     x9, x9, x10
+        cbz     x9, 51f
+        mov     x0, x20
+        la      x1, ex_row
+        mov     x2, x24
+        la      x3, wr_vals
+        mov     x4, x25
+        mov     x5, x19
+        bl      fk_update
+51:     ldr     x26, [x20, #TB_index]   // the indexes whose key changed
 6:      cbz     x26, 8f
         mov     x0, x26
         la      x1, ex_row
@@ -877,7 +953,11 @@ fn ex_update
         mov     x1, x25
         bl      wr_put
 .Lupd_next:
-        add     x27, x27, #1
+        la      x9, fk_hold             // its foreign keys' actions, now that it is written
+        ldr     x9, [x9]
+        cbz     x9, 55f
+        bl      fk_after
+55:     add     x27, x27, #1
         b       .Lupd_row
 .Lupd_done:
         mov     x0, x23
@@ -900,6 +980,18 @@ fn ex_delete
         bl      ex_rowids
         mov     x21, x0
         mov     x22, x1
+        b       .Ldel_start
+
+// ex_delete_rows(x0 table, x1 rowids, x2 count) -> x0 = count: those rows deleted (a foreign
+// key's ON DELETE CASCADE, Constraint.s)
+fn ex_delete_rows
+        save    x19, x20
+        save    x21, x22
+        save    x23, x24
+        mov     x20, x0
+        mov     x21, x1
+        mov     x22, x2
+.Ldel_start:
         mov     x23, #0
 1:      cmp     x23, x22
         b.hs    9f
@@ -908,7 +1000,15 @@ fn ex_delete
         mov     x1, x24
         bl      ex_fetch
         cbz     x0, 2f
+        ldr     x9, [x20, #TB_nfk]      // foreign keys (Constraint.s)
+        ldr     x10, [x20, #TB_refs]
+        orr     x9, x9, x10
+        cbz     x9, 11f
         mov     x0, x20
+        la      x1, ex_row
+        mov     x2, x24
+        bl      fk_delete
+11:     mov     x0, x20
         la      x1, ex_row
         mov     x2, x24
         bl      wr_index_remove
@@ -918,6 +1018,10 @@ fn ex_delete
         ldr     x0, [x20, #TB_root]
         mov     x1, x24
         bl      bt_delete
+        la      x9, fk_hold             // its foreign keys' actions, now that it is gone
+        ldr     x9, [x9]
+        cbz     x9, 2f
+        bl      fk_after
 2:      add     x23, x23, #1
         b       1b
 9:      mov     x0, x22
@@ -1160,7 +1264,11 @@ fn ex_ddl
         b.ne    3f
         bl      wr_drop_table
         b       9f
-3:      bl      wr_drop_index
+3:      cmp     x9, #SK_ALTER
+        b.ne    4f
+        bl      ex_alter                // ALTER TABLE (Alter.s)
+        b       9f
+4:      bl      wr_drop_index
 9:      mov     x0, #0
         ret_fn
 

@@ -16,6 +16,13 @@
 // replaced). The pages are kept while bytes 24..40 of the header (the file change counter, the
 // page count and the freelist) are what they were when the pages were read: every writer bumps
 // the counter, so a match means the file has not changed since.
+//
+// A transaction's changes stay in the page cache until it commits; nothing reaches the file
+// before then, so other processes go on reading the last committed state. Inside an explicit
+// transaction (Txn.s) every statement, and every SAVEPOINT, opens a savepoint here: the first
+// change to a page after the innermost savepoint opened saves the page as it was, in the
+// sub-journal, as pager.c's statement journal does. Rolling back to a savepoint copies its pages
+// back, newest record first, so the oldest copy of each page is the one that stays.
 
         .include "framework/include/laravel.inc"
         .include "framework/include/sqlite.inc"
@@ -27,10 +34,12 @@
         .set SQ_KEEP_BYTES, 0x200000            // and the bytes they may take
         .set SQ_SECTOR, 4096                    // the journal's sector size, as this sqlite3 build assumes
         .set SQ_WRITER_VERSION, 3045003         // header offset 96: the format we were checked against
+        .set SJ_MAX, 8192                       // sub-journal records one transaction may hold
 
         .bss
         .balign 16
         .global sq_fd, sq_pgsz, sq_usable, sq_npages, sq_orig_npages, sq_path, sq_pathlen, sq_epoch
+        .global sq_lock, sq_txn
 sq_fd:          .skip 8
 sq_epoch:       .skip 8                 // counts opens: a schema read from another file is stale
 sq_isopen:      .skip 8
@@ -63,7 +72,19 @@ sq_c_pgno:      .skip 8 * SQ_CACHE_MAX
 sq_c_buf:       .skip 8 * SQ_CACHE_MAX
 sq_c_orig:      .skip 8 * SQ_CACHE_MAX  // the page as it was, for the journal (0: not journaled)
 sq_c_dirty:     .skip 8 * SQ_CACHE_MAX
+sq_c_sprec:     .skip 8 * SQ_CACHE_MAX  // 1 + the sub-journal record that last saved the page
 sq_region_used: .skip 8
+        .global sq_sj_on, sq_sj_floor, sq_sj_npages, sq_sj_n
+sq_sj_on:       .skip 8                 // a savepoint is open: pages are saved before they change
+sq_sj_floor:    .skip 8                 // the innermost savepoint's first record
+sq_sj_npages:   .skip 8                 // and the page count it opened at: later pages need no copy
+sq_sj_n:        .skip 8                 // records
+sq_sj_nfree:    .skip 8
+sq_sj_pgno:     .skip 8 * SJ_MAX
+sq_sj_slot:     .skip 8 * SJ_MAX
+sq_sj_buf:      .skip 8 * SJ_MAX
+sq_sj_own:      .skip 8 * SJ_MAX        // 1: the buffer is the record's; 0: it is the page's original
+sq_sj_free:     .skip 8 * SJ_MAX        // record buffers to use again
         .balign 16
 sq_region:      .skip SQ_CACHE_BYTES
         .balign 16
@@ -584,9 +605,20 @@ leaf sq_lockbyte_page
 // Transactions
 // ---------------------------------------------------------------------------------------------
 
-// sq_begin(x0 flags): TX_WRITE for a write transaction, TX_CREATE to create a missing file.
-// Ends holding SHARED (read) or RESERVED (write), with any hot journal rolled back.
+// sq_begin(x0 flags): a statement starts. Outside an explicit transaction it is a transaction of
+// its own (sq_acquire); inside one, Txn.s takes what locks it still needs and opens the
+// statement's savepoint.
 fn sq_begin
+        la      x9, tx_open
+        ldr     x9, [x9]
+        ldp     x29, x30, [sp], #16
+        autiasp
+        cbnz    x9, tx_join
+        b       sq_acquire
+
+// sq_acquire(x0 flags): TX_WRITE for a write transaction, TX_CREATE to create a missing file.
+// Ends holding SHARED (read) or RESERVED (write), with any hot journal rolled back.
+fn sq_acquire
         save    x19, x20
         mov     x19, x0
         and     x0, x19, #TX_CREATE
@@ -627,8 +659,17 @@ fn sq_begin
         ret_fn
 8:      bl      sq_locked
 
-// sq_end(): drop the locks. Ends every transaction, committed or not. The file stays open.
+// sq_end(): a statement that read ends. Inside an explicit transaction only its savepoint goes.
 fn sq_end
+        la      x9, tx_open
+        ldr     x9, [x9]
+        ldp     x29, x30, [sp], #16
+        autiasp
+        cbnz    x9, tx_stmt_done
+        b       sq_end_tx
+
+// sq_end_tx(): drop the locks. Ends every transaction, committed or not. The file stays open.
+fn sq_end_tx
         bl      sq_unlock
         la      x9, sq_txn
         str     xzr, [x9]
@@ -636,13 +677,23 @@ fn sq_end
         str     xzr, [x9]
         ret_fn
 
-// sqlite_abort_cleanup(): called by the exception handler, so an abort mid-transaction cannot
-// keep the database locked. Before any database page is written the journal is just deleted;
-// after that it stays, hot, and the next reader rolls the half-written transaction back. The
-// cached pages go too: a write transaction's changes never reached the file.
+// sqlite_abort_cleanup(x0 1 if a catch will take the throw): called by the exception handler,
+// so an abort mid-transaction cannot keep the database locked. Before any database page is
+// written the journal is just deleted; after that it stays, hot, and the next reader rolls the
+// half-written transaction back. The cached pages go too: a write transaction's changes never
+// reached the file. Inside an explicit transaction Txn.s decides: a statement that fails into a
+// catch undoes only itself, and anything else rolls the whole transaction back.
 fn sqlite_abort_cleanup
+        save    x19, x20
+        mov     x19, x0
         bl      sql_abort_cleanup
-        la      x9, sq_isopen
+        la      x9, tx_open
+        ldr     x9, [x9]
+        cbz     x9, 0f
+        mov     x0, x19
+        bl      tx_abort
+        b       9f
+0:      la      x9, sq_isopen
         ldr     x9, [x9]
         cbz     x9, 9f
         la      x9, sq_jstate
@@ -657,11 +708,22 @@ fn sqlite_abort_cleanup
         orr     x9, x9, x10
         cbz     x9, 2f                  // between transactions: nothing to undo
         bl      sq_cache_invalidate
-2:      bl      sq_end
-9:      ret_fn
+2:      bl      sq_end_tx
+9:      restore x19, x20
+        ret_fn
 
-// sq_commit(): write the transaction and end it. Nothing dirty: just end it.
+// sq_commit(): a statement that wrote ends. Outside an explicit transaction it commits
+// (sq_commit_tx); inside one, only its savepoint goes.
 fn sq_commit
+        la      x9, tx_open
+        ldr     x9, [x9]
+        ldp     x29, x30, [sp], #16
+        autiasp
+        cbnz    x9, tx_stmt_done
+        b       sq_commit_tx
+
+// sq_commit_tx(): write the transaction and end it. Nothing dirty: just end it.
+fn sq_commit_tx
         save    x19, x20
         save    x21, x22
         la      x9, sq_nc
@@ -730,7 +792,7 @@ fn sq_commit
         bl      sq_cache_clean          // the cached pages are the file now
         mov     x0, x19
         bl      sq_cache_stamp
-9:      bl      sq_end
+9:      bl      sq_end_tx
         restore x21, x22
         restore x19, x20
         ret_fn
@@ -757,6 +819,10 @@ fn sq_cache_reset
         la      x9, sq_nc
         str     xzr, [x9]
         la      x9, sq_region_used
+        str     xzr, [x9]
+        la      x9, sq_sj_n             // the sub-journal's buffers were in the region too
+        str     xzr, [x9]
+        la      x9, sq_sj_nfree
         str     xzr, [x9]
         ret_fn
 
@@ -924,6 +990,8 @@ fn sq_page
         str     xzr, [x9, x20, lsl #3]
         la      x9, sq_c_dirty
         str     xzr, [x9, x20, lsl #3]
+        la      x9, sq_c_sprec
+        str     xzr, [x9, x20, lsl #3]
         add     x9, x20, #1
         la      x10, sq_nc
         str     x9, [x10]
@@ -936,7 +1004,8 @@ fn sq_page
         ret_fn
 
 // sq_write(x0 pgno) -> x0 = the page, marked dirty. Call it before changing a single byte:
-// the first call copies the original aside for the journal.
+// the first call copies the original aside for the journal, and the first call after a
+// savepoint opened copies the page aside for the savepoint.
 fn sq_write
         save    x19, x20
         save    x21, x22
@@ -944,15 +1013,17 @@ fn sq_write
         bl      sq_page
         mov     x20, x0
         mov     x21, x1
+        mov     x22, #0                 // made dirty now
         la      x9, sq_c_dirty
         ldr     x10, [x9, x21, lsl #3]
-        cbnz    x10, 9f
+        cbnz    x10, 8f
         mov     x10, #1
         str     x10, [x9, x21, lsl #3]
+        mov     x22, #1
         la      x9, sq_orig_npages
         ldr     x9, [x9]
         cmp     x19, x9
-        b.hi    9f                      // appended: on rollback the file is truncated instead
+        b.hi    8f                      // appended: on rollback the file is truncated instead
         bl      sq_alloc_buf
         la      x9, sq_c_orig
         str     x0, [x9, x21, lsl #3]
@@ -960,9 +1031,194 @@ fn sq_write
         la      x9, sq_pgsz
         ldr     x2, [x9]
         bl      memcpy
+8:      la      x9, sq_sj_on
+        ldr     x9, [x9]
+        cbz     x9, 9f
+        mov     x0, x19
+        mov     x1, x21
+        mov     x2, x22
+        bl      sq_sj_note
 9:      mov     x0, x20
         restore x21, x22
         restore x19, x20
+        ret_fn
+
+// ---------------------------------------------------------------------------------------------
+// The sub-journal: pages as they were when a savepoint opened (pager.c's statement journal, kept
+// in the page region). Records are (page, cache slot, copy); a page's slot does not move while
+// the transaction lasts.
+// ---------------------------------------------------------------------------------------------
+
+// sq_sj_note(x0 pgno, x1 slot, x2 1 if the page has just become dirty): save the page for the
+// innermost savepoint, unless it has been saved since that savepoint opened or did not exist
+// then. A page dirtied for the first time is its own original, so the record shares that copy.
+fn sq_sj_note
+        save    x19, x20
+        save    x21, x22
+        mov     x19, x0
+        mov     x20, x1
+        mov     x21, x2
+        la      x9, sq_c_sprec
+        ldr     x10, [x9, x20, lsl #3]
+        la      x11, sq_sj_floor
+        ldr     x11, [x11]
+        cmp     x10, x11
+        b.hi    9f                      // saved since the savepoint opened
+        la      x11, sq_sj_npages
+        ldr     x11, [x11]
+        cmp     x19, x11
+        b.hi    9f                      // appended since: rolling back drops it
+        la      x9, sq_sj_n
+        ldr     x22, [x9]
+        cmp     x22, #SJ_MAX
+        b.hs    .Lsj_full
+        cbz     x21, 1f
+        la      x9, sq_c_orig
+        ldr     x0, [x9, x20, lsl #3]
+        cbz     x0, 1f
+        mov     x1, #0                  // the original is the page as it is now
+        b       3f
+1:      la      x9, sq_sj_nfree
+        ldr     x10, [x9]
+        cbz     x10, 2f
+        sub     x10, x10, #1
+        str     x10, [x9]
+        la      x9, sq_sj_free
+        ldr     x0, [x9, x10, lsl #3]
+        b       21f
+2:      bl      sq_alloc_buf
+21:     la      x9, sq_c_buf
+        ldr     x1, [x9, x20, lsl #3]
+        la      x9, sq_pgsz
+        ldr     x2, [x9]
+        str     x0, [sp, #-16]!
+        bl      memcpy
+        ldr     x0, [sp], #16
+        mov     x1, #1
+3:      la      x9, sq_sj_pgno
+        str     x19, [x9, x22, lsl #3]
+        la      x9, sq_sj_slot
+        str     x20, [x9, x22, lsl #3]
+        la      x9, sq_sj_buf
+        str     x0, [x9, x22, lsl #3]
+        la      x9, sq_sj_own
+        str     x1, [x9, x22, lsl #3]
+        add     x22, x22, #1
+        la      x9, sq_sj_n
+        str     x22, [x9]
+        la      x9, sq_c_sprec
+        str     x22, [x9, x20, lsl #3]
+9:      restore x21, x22
+        restore x19, x20
+        ret_fn
+.Lsj_full:
+        lit     x0, x1, "The transaction touched more pages than the page cache holds."
+        la      x9, abort_message
+        stp     x0, x1, [x9]
+        abort   507
+
+// sq_sj_truncate(x0 floor): forget the records from floor on; their buffers are free again
+fn sq_sj_truncate
+        la      x9, sq_sj_n
+        ldr     x10, [x9]
+        cmp     x0, x10
+        b.hs    9f
+        str     x0, [x9]
+        la      x11, sq_sj_own
+        la      x12, sq_sj_buf
+        la      x13, sq_sj_free
+        la      x14, sq_sj_nfree
+        ldr     x15, [x14]
+1:      cmp     x10, x0                 // own buffers onto the free list
+        b.ls    2f
+        sub     x10, x10, #1
+        ldr     x9, [x11, x10, lsl #3]
+        cbz     x9, 1b
+        ldr     x9, [x12, x10, lsl #3]
+        str     x9, [x13, x15, lsl #3]
+        add     x15, x15, #1
+        b       1b
+2:      str     x15, [x14]
+        la      x9, sq_nc               // a page saved past the floor must be saved again
+        ldr     x10, [x9]
+        la      x11, sq_c_sprec
+3:      cbz     x10, 9f
+        sub     x10, x10, #1
+        ldr     x12, [x11, x10, lsl #3]
+        cmp     x12, x0
+        b.ls    3b
+        str     xzr, [x11, x10, lsl #3]
+        b       3b
+9:      ret_fn
+
+// sq_sj_rollback(x0 floor, x1 npages): every page as it was when the savepoint whose records
+// start at floor opened, when the database had npages pages. Pages added since are forgotten:
+// zeroed and clean, as a page appended later must start. Then the records are gone.
+fn sq_sj_rollback
+        save    x19, x20
+        save    x21, x22
+        save    x23, x24
+        mov     x19, x0
+        mov     x20, x1
+        la      x9, sq_sj_n
+        ldr     x21, [x9]
+1:      cmp     x21, x19                // newest first: the oldest copy of a page is the last
+        b.ls    3f
+        sub     x21, x21, #1
+        la      x9, sq_sj_pgno
+        ldr     x9, [x9, x21, lsl #3]
+        cmp     x9, x20
+        b.hi    1b
+        la      x9, sq_sj_slot
+        ldr     x9, [x9, x21, lsl #3]
+        la      x10, sq_c_buf
+        ldr     x0, [x10, x9, lsl #3]
+        la      x10, sq_sj_buf
+        ldr     x1, [x10, x21, lsl #3]
+        la      x9, sq_pgsz
+        ldr     x2, [x9]
+        bl      memcpy
+        b       1b
+3:      la      x9, sq_nc
+        ldr     x21, [x9]
+        mov     x22, #0
+4:      cmp     x22, x21
+        b.hs    6f
+        la      x9, sq_c_pgno
+        ldr     x9, [x9, x22, lsl #3]
+        cmp     x9, x20
+        b.ls    5f
+        la      x9, sq_c_dirty
+        str     xzr, [x9, x22, lsl #3]
+        la      x9, sq_c_buf
+        ldr     x0, [x9, x22, lsl #3]
+        mov     w1, #0
+        la      x9, sq_pgsz
+        ldr     x2, [x9]
+        bl      memset
+5:      add     x22, x22, #1
+        b       4b
+6:      la      x9, sq_npages
+        str     x20, [x9]
+        mov     x0, x19
+        bl      sq_sj_truncate
+        restore x23, x24
+        restore x21, x22
+        restore x19, x20
+        ret_fn
+
+// sq_cookie() -> x0 = the schema cookie as this transaction sees it (page 1 in the cache, else
+// the header read at the start), so a rollback can tell whether it undid a CREATE or a DROP
+fn sq_cookie
+        mov     x0, #1
+        bl      sq_cache_find
+        tbnz    x0, #63, 1f
+        la      x9, sq_c_buf
+        ldr     x9, [x9, x0, lsl #3]
+        ldbe32  w0, [x9, #40]
+        ret_fn
+1:      la      x9, sq_hdr
+        ldbe32  w0, [x9, #40]
         ret_fn
 
 // sq_read(x0 pgno, x1 dst): copy a page, as this transaction sees it, into dst. A page read from

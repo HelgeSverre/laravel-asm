@@ -10,3 +10,6 @@
         post    "/users",        Api_UserController_store,   api.users.store
         get     "/users/{user}", Api_UserController_show,    api.users.show
         delete  "/users/{user}", Api_UserController_destroy, api.users.destroy
+
+        get     "/directory",             Api_DirectoryController_index,      api.directory.index
+        post    "/directory/swap-emails", Api_DirectoryController_swapEmails, api.directory.swap
