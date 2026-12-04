@@ -69,6 +69,7 @@ fn kernel_handle
 
         .global kernel_handle_done
 kernel_handle_done:
+        bl      db_request_end          // a transaction left open is rolled back (Txn.s)
         la      x9, in_request
         str     xzr, [x9]
         restore x27, x28

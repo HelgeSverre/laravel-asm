@@ -2,7 +2,8 @@
 //
 // Running a statement: db_statement() takes SQL text and its bindings, as PDO's prepare() and
 // execute() do, and runs it as one transaction. A SELECT reads under SHARED; everything else
-// takes RESERVED and commits.
+// takes RESERVED and commits. Inside an explicit transaction (Txn.s) it is one statement of that
+// transaction instead, and BEGIN, COMMIT and the savepoint statements go to Txn.s.
 //
 // Statements are prepared once per worker: parsed (Parser.s), their names resolved against the
 // schema and an access path chosen, then kept in a cache keyed by the SQL text. The cache is
@@ -46,8 +47,8 @@ ex_ordinals:    .ascii "thstndrd"
 
         .bss
         .balign 16
-        .global ex_sql, ex_binds, ex_stmt, ex_tb, ex_last, ex_stop, ex_row, ex_rvec, rs_tb, ex_sink
-        .global rs_qual
+        .global ex_sql, ex_binds, ex_stmt, ex_tb, ex_last, ex_stop, ex_row, ex_rvec, rs_tb, rs_qual
+        .global ex_sink
 ex_sql:         .skip 16                // the running statement's SQL, for error messages
 ex_binds:       .skip 16                // its bindings: values, count
 ex_sink:        .skip 16                // where its rows go: function, context
@@ -68,7 +69,8 @@ rs_qual:        .skip 16                // the name that may qualify its columns
         .balign 16
 pl_eq:          .skip 8 * (SQ_MAXCOL + 1)
 st_tab:         .skip STE_SIZE * ST_SLOTS
-ex_row:         .skip SV_SIZE * QX_MAXSLOT     // a table's row from 0; Query.s places joined tables after
+ex_row:         .skip SV_SIZE * QX_MAXSLOT     // a table's row from 0, then excluded.* (Upsert.s) at
+                                                // UP_XBASE; Query.s places its tables after both
 ex_out:         .skip SV_SIZE * SQ_MAXCOL
 ex_kv:          .skip SV_SIZE * (SQ_MAXIDXCOL + 1)
 ex_key:         .skip EX_KEYMAX
@@ -235,12 +237,16 @@ fn db_statement
         stp     x2, x3, [x9]
         la      x9, ex_sink
         stp     x4, x5, [x9]
+        bl      ex_reads                // x0, x1: the SQL, as this function received it
+        mov     x19, x0
         la      x9, dt_now              // 'now' is read once per statement
         str     xzr, [x9]
         bl      qx_begin                // Query.s: a new execution
-        bl      ex_reads
-        mov     x19, x0
-        eor     x0, x19, #TX_WRITE
+        cbnz    x19, 0f
+        bl      tx_control              // BEGIN, COMMIT, ROLLBACK, SAVEPOINT, RELEASE, PRAGMA (Txn.s)
+        mov     x21, x1
+        cbnz    x0, 8f
+0:      eor     x0, x19, #TX_WRITE
         bl      sq_begin
         bl      sc_check
         la      x9, ex_sql
@@ -277,13 +283,17 @@ fn db_statement
         ldr     x9, [x20, #ST_kind]     // changes() and total_changes()
         sub     x9, x9, #SK_INSERT
         cmp     x9, #(SK_DELETE - SK_INSERT)
-        b.hi    51f
+        b.hi    50f
         la      x9, ex_changes
         str     x21, [x9]
         la      x9, ex_total_changes
         ldr     x10, [x9]
         add     x10, x10, x21
         str     x10, [x9]
+50:     la      x9, fk_count            // foreign key violations it left (Constraint.s)
+        ldr     x9, [x9]
+        cbz     x9, 51f
+        bl      fk_stmt_end
 51:     cbnz    x19, 6f
         bl      sq_commit
         b       7f
@@ -404,6 +414,7 @@ fn sql_abort_cleanup
         str     xzr, [x9]
         la      x9, cn_nb
         str     xzr, [x9]
+        bl      fk_reset
         ret_fn
 
 // ---------------------------------------------------------------------------------------------
@@ -476,7 +487,11 @@ fn ex_resolve
         b       9f
 1:      cmp     x9, #SK_INSERT
         b.ne    2f
+        ldr     x9, [x19, #ST_ins]      // OR, SELECT, DEFAULT VALUES, ON CONFLICT (Upsert.s)
+        cbnz    x9, 11f
         bl      rs_insert
+        b       9f
+11:     bl      up_resolve
         b       9f
 2:      cmp     x9, #SK_UPDATE
         b.ne    3f
@@ -807,6 +822,9 @@ fn rs_expr
         str     x10, [x19, #EX_a]
         b       9b
 .Lrs_nocol:
+        mov     x0, x19                 // excluded.column, in DO UPDATE (Upsert.s)
+        bl      up_excluded
+        cbnz    x0, 9b
         bl      px_err_start
         lit     x1, x2, "no such column: "
         bl      sq_append

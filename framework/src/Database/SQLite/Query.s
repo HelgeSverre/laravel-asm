@@ -18,7 +18,7 @@
         .include "framework/include/sqlite.inc"
         .include "framework/include/query.inc"
 
-        .set QX_FIRSTSLOT, SQ_MAXCOL + 1
+        .set QX_FIRSTSLOT, UP_XBASE + SQ_MAXCOL + 1    // after a table's row and excluded.*
 
         .section .rodata
 qx_ordinals:    .ascii "thstndrd"
@@ -206,7 +206,7 @@ fn qx_slots
         str     x11, [x9]
         mov     x0, x10
         ret_fn
-1:      lit     x0, x1, "this driver reads at most 1791 columns and aggregates in one statement"
+1:      lit     x0, x1, "this driver reads at most 1534 columns and aggregates in one statement"
         mov     x2, #0
         mov     x3, #0
         mov     x4, #0

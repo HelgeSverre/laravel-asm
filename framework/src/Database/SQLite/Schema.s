@@ -8,9 +8,9 @@
 // What this driver cannot keep up to date is marked rather than refused outright, so the rest
 // of the database stays usable:
 //
-//   read-only   CHECK constraints, foreign keys, triggers, STRICT, ON CONFLICT clauses other than
-//               ABORT, DEFAULT expressions, collations other than BINARY, and indexes that are
-//               partial, on expressions, DESC or with another collation
+//   read-only   triggers, STRICT, ON CONFLICT clauses other than ABORT, collations other than
+//               BINARY, CHECK constraints the expression parser does not read, and indexes that
+//               are partial, on expressions, DESC or with another collation
 //   unusable    WITHOUT ROWID, generated columns, virtual tables, and definitions it cannot parse
 //
 // Payloads larger than their page continue on overflow pages: pl_fetch assembles them for
@@ -19,16 +19,6 @@
         .include "framework/include/laravel.inc"
         .include "framework/include/sqlite.inc"
 
-        .set SE_type, 0                 // 1 table, 2 index, 3 trigger, 4 view
-        .set SE_name, 8
-        .set SE_nlen, 16
-        .set SE_tbl, 24
-        .set SE_tlen, 32
-        .set SE_root, 40
-        .set SE_sql, 48
-        .set SE_slen, 56
-        .set SE_rowid, 64
-        .set SE_SIZE, 72
         .set SC_MAXENT, 4096
         .set PL_STATIC, 0x10000
         .set PD_used, 8
@@ -40,12 +30,13 @@
 sc_master_tb:
         .quad   sc_n_schema, 13, 1, 5, sc_master_cols, -1, TBF_READONLY | TBF_SYSTEM
         .quad   sc_why_system, sc_why_system_len, 0, 0, 0, 0
+        .quad   0, 0, 0, 0, 0, 0, 0             // no foreign keys, CHECKs or PRIMARY KEY
 sc_master_cols:
-        .quad   sc_n_type, 4, AFF_TEXT, 0, 0, 0, 0, 0, 0, 0, 0, 1
-        .quad   sc_n_name, 4, AFF_TEXT, 0, 0, 0, 0, 0, 0, 0, 0, 1
-        .quad   sc_n_tbl, 8, AFF_TEXT, 0, 0, 0, 0, 0, 0, 0, 0, 1
-        .quad   sc_n_root, 8, AFF_INTEGER, 0, 0, 0, 0, 0, 0, 0, 0, 1
-        .quad   sc_n_sql, 3, AFF_TEXT, 0, 0, 0, 0, 0, 0, 0, 0, 1
+        .quad   sc_n_type, 4, AFF_TEXT, 0, 0, 0, 0, 0, 0, 0, 0, sc_t_text, 4, 0, 0, 1
+        .quad   sc_n_name, 4, AFF_TEXT, 0, 0, 0, 0, 0, 0, 0, 0, sc_t_text, 4, 0, 0, 1
+        .quad   sc_n_tbl, 8, AFF_TEXT, 0, 0, 0, 0, 0, 0, 0, 0, sc_t_text, 4, 0, 0, 1
+        .quad   sc_n_root, 8, AFF_INTEGER, 0, 0, 0, 0, 0, 0, 0, 0, sc_t_int, 3, 0, 0, 1
+        .quad   sc_n_sql, 3, AFF_TEXT, 0, 0, 0, 0, 0, 0, 0, 0, sc_t_text, 4, 0, 0, 1
 
         .section .rodata
 sc_n_schema:    .ascii "sqlite_schema"
@@ -54,12 +45,14 @@ sc_n_name:      .ascii "name"
 sc_n_tbl:       .ascii "tbl_name"
 sc_n_root:      .ascii "rootpage"
 sc_n_sql:       .ascii "sql"
+sc_t_text:      .ascii "text"
+sc_t_int:       .ascii "int"
 sc_why_system:  .ascii "sqlite_schema"
         .set sc_why_system_len, . - sc_why_system
 
         .bss
         .balign 16
-        .global sc_tables, sc_seq
+        .global sc_tables, sc_seq, sc_nent, sc_ent
 sc_valid:       .skip 8
 sc_key:         .skip 16                // the schema cookie and sq_epoch it was read at
 sc_tables:      .skip 8                 // the first table; TB_next links the rest
@@ -427,6 +420,8 @@ fn sc_reload
         cmp     x9, #SK_CREATE_TABLE
         b.ne    .Lsr_tbad
         ldr     x21, [x0, #ST_def]
+        mov     x0, x21                 // defaults, as a short record reads them (Alter.s)
+        bl      al_defaults
         b       .Lsr_tok
 .Lsr_tbad:
         la      x10, px_lenient
@@ -605,6 +600,7 @@ fn sc_reload
 .Lsr_done:
         la      x10, px_lenient
         str     xzr, [x10]
+        bl      fk_link                 // each foreign key onto its parent's list (Constraint.s)
         la      x0, pd_stmt
         bl      px_pool_set
         restore x27, x28
