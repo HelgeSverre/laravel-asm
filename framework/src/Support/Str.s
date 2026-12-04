@@ -314,6 +314,14 @@ leaf arena_try_alloc
 1:      mov     x0, #0
         ret
 
+// arena_top() -> x0 = where the next arena allocation will start
+leaf arena_top
+        la      x9, arena_used
+        ldr     x10, [x9]
+        la      x0, arena
+        add     x0, x0, x10
+        ret
+
 leaf arena_reset
         la      x9, arena_used
         str     xzr, [x9]

@@ -19,10 +19,11 @@
 
         .bss
         .balign 16
-        .global bt_path, bt_idx, bt_depth
+        .global bt_path, bt_idx, bt_depth, cl_n, cl_type, cl_right, bt_stop
 bt_path:        .skip 8 * (SQ_MAXDEPTH + 2)     // the way down: a page per level, root first
 bt_idx:         .skip 8 * (SQ_MAXDEPTH + 2)     // the child position taken at each interior level
 bt_depth:       .skip 8                         // the leaf's level
+bt_stop:        .skip 8                         // a bt_each callback sets it to end the walk
 cl_n:           .skip 8
 cl_type:        .skip 8
 cl_right:       .skip 8
@@ -1223,7 +1224,8 @@ fn lv_enter
 1:      bl      sq_corrupt
 
 // bt_each(x0 root, x1 callback): callback(x0 page, x1 header) for every leaf of a table b-tree,
-// left to right. The callback may read pages but not start another walk.
+// left to right, until a callback sets bt_stop. The callback may read pages but not start
+// another walk.
 fn bt_each
         save    x19, x20
         save    x21, x22
@@ -1243,7 +1245,11 @@ fn bt_each
         mov     x0, x21
         mov     x1, x22
         blr     x19
-        b       5f
+        la      x9, bt_stop
+        ldr     x10, [x9]
+        cbz     x10, 5f
+        str     xzr, [x9]
+        b       9f
 2:      cmp     w9, #PG_INTERIOR_TABLE
         b.ne    .Lbt_corrupt
         ldbe16  w23, [x22, #3]

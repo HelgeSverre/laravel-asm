@@ -52,7 +52,7 @@ wait_reserved() { # wait_reserved N: until N jobs are reserved (a worker is in t
 test_signing_up_over_the_api_queues_the_welcome_email() {
     fresh_queue
     mkfifo "$MAIL_LOG"                                  # a mail sent in the request would block here
-    post /api/users --max-time 2 -d 'name=Grace+Hopper&email=grace%40example.com'
+    post /api/users --max-time 2 -d 'name=Radia+Perlman&email=radia%40example.com'
     rm -f "$MAIL_LOG"
     assert_status 201
     assert_equals 1 "$(count_files jobs)"
@@ -69,19 +69,19 @@ test_signing_up_over_the_api_queues_the_welcome_email() {
     mail=$(cat "$MAIL_LOG")
     grep -qE '^\[[0-9-]{10} [0-9:]{8}\] testing\.DEBUG: From: laravel-asm <hello@example\.com>$' <<< "$mail" ||
         fail "no log line in: $mail"
-    assert_contains "$mail" 'To: Grace Hopper <grace@example.com>'
+    assert_contains "$mail" 'To: Radia Perlman <radia@example.com>'
     assert_contains "$mail" 'Subject: Welcome to laravel-asm'
-    assert_contains "$mail" 'Hello Grace Hopper,'
+    assert_contains "$mail" 'Hello Radia Perlman,'
 }
 
 test_the_new_user_form_queues_the_welcome_email() {
     fresh_queue
     get /users/create
-    post /users -d "_token=$(csrf_token)&name=Barbara+Liskov&email=barbara%40example.com"
+    post /users -d "_token=$(csrf_token)&name=Jean+Sammet&email=jean%40example.com"
     assert_status 302
     assert_equals 1 "$(count_files jobs)"
     artisan queue:work --once >/dev/null
-    assert_equals 1 "$(mails_to 'Barbara Liskov <barbara@example.com>')"
+    assert_equals 1 "$(mails_to 'Jean Sammet <jean@example.com>')"
 }
 
 test_registering_queues_the_welcome_email() {

@@ -677,6 +677,19 @@ auth_provider:
         .popsection
         .endm
 
+// unique User, email: $table->string('email')->unique() in the model's migration. On SQLite the
+// migration creates the index users_email_unique with the table.
+        .macro  unique model, field
+        .pushsection .rodata.lit, "a"
+.Lun\@: .ascii  "\field"
+.Lune\@:
+        .popsection
+        .pushsection unique_indexes, "a"
+        .balign 8
+        .quad   \model\()_model, .Lun\@, .Lune\@ - .Lun\@
+        .popsection
+        .endm
+
 // new User: x19 = a zeroed record (or another register: new User, x20)
         .macro  new model, rec=x19
         la      x0, \model\()_model
