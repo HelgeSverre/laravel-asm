@@ -2,7 +2,7 @@
 //
 // The query builder, as far as authentication needs it: where('email', $email)->first().
 // On the flat-file driver the table streams through a buffer and the scan stops at the first
-// match, so it works at any table size. On SQLite it scans all().
+// match, so it works at any table size. On SQLite it is a query, which an index can answer.
 
         .include "framework/include/laravel.inc"
 
@@ -43,23 +43,12 @@ fn model_first_where
         mov     x23, x4
         bl      db_sqlite
         cbz     x9, 10f
-        mov     x0, x19                 // SQLite: all(), then the first that matches
-        bl      model_all
-        mov     x24, x0                 // the record
-        mov     x25, x1                 // records left
-        ldr     x26, [x19, #MD_size]
-1:      cbz     x25, 8f
-        mov     x0, x24
+        mov     x0, x19                 // SQLite: select * from "users" where "email" = ? limit 1
         mov     x1, x20
         mov     x2, x21
         mov     x3, x22
         mov     x4, x23
-        bl      q_matches
-        cbnz    x0, 2f
-        add     x24, x24, x26
-        sub     x25, x25, #1
-        b       1b
-2:      mov     x0, x24
+        bl      sqlite_first_where
         b       9f
 
 10:     mov     x0, x19                 // flat files: stream the table, as count() does

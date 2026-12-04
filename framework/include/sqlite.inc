@@ -61,6 +61,186 @@
         str     w16, \addr
         .endm
 
+// ---------------------------------------------------------------------------------------------
+// The SQL layer (Value.s, Parser.s, Schema.s, Index.s, Exec.s)
+// ---------------------------------------------------------------------------------------------
+
+// A value, as a register of SQLite's VDBE holds it: 32 bytes
+        .set SV_type, 0
+        .set SV_i, 8                    // the INTEGER, the REAL's bits, or where TEXT/BLOB bytes are
+        .set SV_n, 16                   // bytes of TEXT/BLOB
+        .set SV_SIZE, 32
+        .set SV_NULL, 0
+        .set SV_INT, 1
+        .set SV_REAL, 2
+        .set SV_TEXT, 3
+        .set SV_BLOB, 4
+
+// Type affinity (datatype3.html, 3). Numeric affinities are NUMERIC and above.
+        .set AFF_NONE, 0
+        .set AFF_BLOB, 1
+        .set AFF_TEXT, 2
+        .set AFF_NUMERIC, 3
+        .set AFF_INTEGER, 4
+        .set AFF_REAL, 5
+
+        .set SQ_MAXCOL, 256             // columns in a table this driver reads
+        .set SQ_MAXIDXCOL, 16           // columns in an index
+
+// A table, as the schema cache holds it
+        .set TB_name, 0
+        .set TB_nlen, 8
+        .set TB_root, 16
+        .set TB_ncols, 24
+        .set TB_cols, 32                // CO_SIZE each
+        .set TB_ipk, 40                 // the INTEGER PRIMARY KEY column, or -1
+        .set TB_flags, 48
+        .set TB_why, 56                 // why writes (or everything) are refused: text, length
+        .set TB_whylen, 64
+        .set TB_index, 72               // the first of its indexes
+        .set TB_next, 80
+        .set TB_nuq, 88                 // UNIQUE and PRIMARY KEY constraints, for autoindexes
+        .set TB_uq, 96                  // pointer to TB_nuq arrays of (n, columns[SQ_MAXIDXCOL])
+        .set TB_SIZE, 104
+        .set TBF_READONLY, 1            // reads only: TB_why says why
+        .set TBF_UNUSABLE, 2            // neither: TB_why says why
+        .set TBF_AUTOINC, 4
+        .set TBF_SYSTEM, 8              // sqlite_schema itself
+        .set UQ_SIZE, 8 * (SQ_MAXIDXCOL + 1)
+
+// A column
+        .set CO_name, 0
+        .set CO_nlen, 8
+        .set CO_aff, 16
+        .set CO_notnull, 24
+        .set CO_dkind, 32               // DEFAULT: 0 none (NULL), 1 the value, 2 CURRENT_TIMESTAMP,
+        .set CO_dval, 40                // 3 CURRENT_DATE, 4 CURRENT_TIME
+        .set CO_coll, 72                // 0 BINARY, 1 another collation
+        .set CO_isint, 80               // 1 if the declared type is exactly INTEGER
+        .set CO_SIZE, 88
+
+// An index
+        .set IX_name, 0
+        .set IX_nlen, 8
+        .set IX_root, 16
+        .set IX_table, 24
+        .set IX_unique, 32
+        .set IX_ncols, 40
+        .set IX_flags, 48               // IXF_*: an index this driver cannot keep or use
+        .set IX_next, 56
+        .set IX_cols, 64                // column numbers, SQ_MAXIDXCOL of them
+        .set IX_SIZE, 64 + 8 * SQ_MAXIDXCOL
+        .set IXF_PARTIAL, 1
+        .set IXF_EXPR, 2
+        .set IXF_DESC, 4
+        .set IXF_COLLATE, 8
+        .set IXF_UNKNOWN, 16            // an autoindex whose constraint was not found
+
+// Statement kinds
+        .set SK_SELECT, 1
+        .set SK_INSERT, 2
+        .set SK_UPDATE, 3
+        .set SK_DELETE, 4
+        .set SK_CREATE_TABLE, 5
+        .set SK_CREATE_INDEX, 6
+        .set SK_DROP_TABLE, 7
+        .set SK_DROP_INDEX, 8
+
+// A prepared statement
+        .set ST_kind, 0
+        .set ST_table, 8                // the table, once resolved
+        .set ST_nparam, 16              // ? parameters
+        .set ST_where, 24
+        .set ST_ncol, 32                // result columns, insert columns or assignments
+        .set ST_cols, 40
+        .set ST_count, 48               // SELECT count(*)
+        .set ST_norder, 56
+        .set ST_order, 64               // (expression, 1 if DESC) pairs
+        .set ST_limit, 72
+        .set ST_offset, 80
+        .set ST_access, 88              // AC_*
+        .set ST_akeys, 96               // the seek's key expressions
+        .set ST_anks, 104               // how many
+        .set ST_aindex, 112
+        .set ST_sorted, 120             // 1: the rows come in ORDER BY order already
+        .set ST_nrows, 128              // INSERT: rows of ST_nvals expressions
+        .set ST_rows, 136
+        .set ST_name, 144               // the table (DML) or the object (DDL), as written
+        .set ST_nlen, 152
+        .set ST_ifx, 160                // IF [NOT] EXISTS
+        .set ST_text, 168               // DDL: the statement from the name on, for sqlite_schema
+        .set ST_tlen, 176
+        .set ST_def, 184                // CREATE TABLE: the table; CREATE INDEX: the index
+        .set ST_unique, 192
+        .set ST_onname, 200             // CREATE INDEX: the table's name
+        .set ST_onlen, 208
+        .set ST_star, 216               // SELECT *: every column, in table order
+        .set ST_ilist, 224              // INSERT: the column (slot) each value goes to
+        .set ST_alias, 232              // FROM t AS alias
+        .set ST_alen, 240
+        .set ST_nvals, 248              // INSERT: values per row
+        .set ST_SIZE, 256
+        .set AC_SCAN, 0
+        .set AC_ROWID, 1                // rowid = key
+        .set AC_INDEX, 2                // the index's first ST_anks columns = keys
+
+// Result column: (expression, name, name length, 1 if the name is an alias)
+        .set RC_expr, 0
+        .set RC_name, 8
+        .set RC_nlen, 16
+        .set RC_alias, 24
+        .set RC_SIZE, 32
+
+// UPDATE assignment: (column name, its length, expression, slot)
+        .set AS_name, 0
+        .set AS_nlen, 8
+        .set AS_expr, 16
+        .set AS_slot, 24
+        .set AS_SIZE, 32
+
+// An expression node
+        .set EX_op, 0
+        .set EX_a, 8
+        .set EX_b, 16
+        .set EX_c, 24
+        .set EX_d, 32
+        .set EX_e, 40
+        .set EX_SIZE, 48
+        .set EK_COL, 1                  // a: slot (a column, or ncols for the rowid); b: affinity
+        .set EK_PARAM, 2                // a: parameter number, from 0
+        .set EK_LIT, 3                  // a: the value
+        .set EK_CMP, 4                  // a, b: operands; c: CMP_*; d: affinity for both
+        .set EK_AND, 5
+        .set EK_OR, 6
+        .set EK_NOT, 7
+        .set EK_ISNULL, 8               // a; c: 1 for NOT NULL
+        .set EK_IN, 9                   // a; b: list of nodes; c: count; d: 1 for NOT IN; e: affinity
+        .set EK_LIKE, 10                // a, b; c: 1 for NOT LIKE; d: ESCAPE node or 0
+        .set EK_NEG, 11                 // a
+        .set EK_COUNT, 12               // count(*)
+        .set EK_NAME, 13                // a, b: a column name, before it is resolved; c, d: qualifier
+        .set EK_IS, 14                  // a, b; c: 1 for IS NOT; d: affinity
+        .set CMP_EQ, 0
+        .set CMP_NE, 1
+        .set CMP_LT, 2
+        .set CMP_LE, 3
+        .set CMP_GT, 4
+        .set CMP_GE, 5
+
+// svcopy x0, x1: the value at [x1] into [x0]. Clobbers x12 and x13.
+        .macro  svcopy dst, src
+        ldp     x12, x13, [\src]
+        stp     x12, x13, [\dst]
+        ldp     x12, x13, [\src, #16]
+        stp     x12, x13, [\dst, #16]
+        .endm
+
+// svnull x0: NULL into [x0]
+        .macro  svnull dst
+        stp     xzr, xzr, [\dst]
+        stp     xzr, xzr, [\dst, #16]
+        .endm
+
 // sq_error "text": abort 500 with an SQLSTATE-shaped message. Never returns.
         .macro  sq_error text
         lit     x0, x1, "\text"

@@ -96,8 +96,8 @@ test_a_client_that_stops_reading_neither_stalls_the_worker_nor_loses_bytes() {
     cp "$db" "$WORK/before-slow"
     for i in $(seq 400); do
         [ "$i" = 1 ] || echo next
-        printf 'url = "%s/api/users"\ndata = "name=%s&email=%s@x.io"\noutput = /dev/null\n' "$BASE" \
-            "$(printf '%%26%.0s' $(seq 64))" "$(printf '%%26%.0s' $(seq 100))"
+        printf 'url = "%s/api/users"\ndata = "name=%s&email=%s%d@x.io"\noutput = /dev/null\n' "$BASE" \
+            "$(printf '%%26%.0s' $(seq 64))" "$(printf '%%26%.0s' $(seq 100))" "$i"
     done > "$cfg"
     curl -s -K "$cfg"
     serve_also 8083 WORKERS=1

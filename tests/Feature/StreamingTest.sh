@@ -19,10 +19,10 @@ big_instance() { # started once, for every test in this file that needs it
     BIG_PIDS="${BIG_PIDS:-} $OTHER"
     popd > /dev/null || return
     name="a$(printf '%%01%.0s' $(seq 62))a"                # required trims control characters
-    email="$(printf '%%22%.0s' $(seq 122))@x.io"
+    email="$(printf '%%22%.0s' $(seq 118))"             # and a number: emails are unique
     for i in $(seq 1500); do
         [ "$i" = 1 ] || echo next
-        printf 'url = "%s/api/users"\ndata = "name=%s&email=%s"\noutput = /dev/null\n' "$STREAM" "$name" "$email"
+        printf 'url = "%s/api/users"\ndata = "name=%s&email=%s%04d@x.io"\noutput = /dev/null\n' "$STREAM" "$name" "$email" "$i"
     done > "$cfg"
     curl -s -K "$cfg"
 }

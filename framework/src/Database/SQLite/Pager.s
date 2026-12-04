@@ -30,8 +30,9 @@
 
         .bss
         .balign 16
-        .global sq_fd, sq_pgsz, sq_usable, sq_npages, sq_orig_npages, sq_path, sq_pathlen
+        .global sq_fd, sq_pgsz, sq_usable, sq_npages, sq_orig_npages, sq_path, sq_pathlen, sq_epoch
 sq_fd:          .skip 8
+sq_epoch:       .skip 8                 // counts opens: a schema read from another file is stale
 sq_isopen:      .skip 8
 sq_dev:         .skip 8                 // st_dev and st_ino of the open file
 sq_ino:         .skip 8
@@ -79,9 +80,14 @@ sq_jmagic:      .byte 0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7
 // Errors. Laravel would wrap these in a QueryException; we wrap them in udf #500.
 // ---------------------------------------------------------------------------------------------
 
-// sq_fail(x0 message, x1 len): abort 500. The exception handler drops the locks.
+// sq_fail(x0 message, x1 len): abort 500. The exception handler drops the locks. During a
+// statement the message names the SQL, as Laravel's QueryException does.
 fn sq_fail
-        la      x9, abort_message
+        la      x9, ex_sql
+        ldr     x9, [x9]
+        cbz     x9, 1f
+        bl      ex_decorate
+1:      la      x9, abort_message
         stp     x0, x1, [x9]
         abort   500
 
@@ -409,6 +415,10 @@ fn sq_open
         mov     x9, #1
         la      x10, sq_isopen
         str     x9, [x10]
+        la      x10, sq_epoch
+        ldr     x9, [x10]
+        add     x9, x9, #1
+        str     x9, [x10]
         la      x1, sq_stat
         syscall SYS_fstat
         tbz     x0, #63, 5f
@@ -631,6 +641,7 @@ fn sq_end
 // after that it stays, hot, and the next reader rolls the half-written transaction back. The
 // cached pages go too: a write transaction's changes never reached the file.
 fn sqlite_abort_cleanup
+        bl      sql_abort_cleanup
         la      x9, sq_isopen
         ldr     x9, [x9]
         cbz     x9, 9f

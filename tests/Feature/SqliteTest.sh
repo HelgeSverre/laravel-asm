@@ -143,10 +143,14 @@ test_sqlite_rows_from_the_app_reach_sqlite3() {
     created=$(sq 'SELECT created_at FROM users WHERE id = 11;')
     [[ $created =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}$ ]] || fail "created_at was [$created]"
     assert_equals "$created" "$(sq "SELECT datetime('$created');")"
-    assert_equals 'CREATE TABLE IF NOT EXISTS "users" ("id" integer primary key not null, "name" varchar not null, "email" varchar not null, "password" varchar not null, "created_at" datetime, "updated_at" datetime);' \
+    assert_equals 'CREATE TABLE IF NOT EXISTS "users" ("id" integer primary key autoincrement not null, "name" varchar not null, "email" varchar not null, "password" varchar not null, "created_at" datetime, "updated_at" datetime);
+CREATE UNIQUE INDEX "users_email_unique" on "users" ("email");' \
         "$(sq '.schema users')"
-    assert_equals 'CREATE TABLE "users" ("id" integer primary key not null, "name" varchar not null, "email" varchar not null, "password" varchar not null, "created_at" datetime, "updated_at" datetime)' \
+    assert_equals 'CREATE TABLE "users" ("id" integer primary key autoincrement not null, "name" varchar not null, "email" varchar not null, "password" varchar not null, "created_at" datetime, "updated_at" datetime)' \
         "$(sq "SELECT sql FROM sqlite_schema WHERE name = 'users';")"
+    assert_equals 'users_email_unique|1|c|email' \
+        "$(sq "SELECT l.name, l.\"unique\", l.origin, i.name FROM pragma_index_list('users') l, pragma_index_info(l.name) i;")"
+    assert_equals 'users|11' "$(sq 'SELECT name, seq FROM sqlite_sequence;')"
     assert_equals '4096|UTF-8|delete|0' "$(sq 'PRAGMA page_size; PRAGMA encoding; PRAGMA journal_mode; PRAGMA freelist_count;' | tr '\n' '|' | sed 's/|$//')"
     # the header: change counter == version-valid-for, and the in-header size is the file's
     local counter valid pages
@@ -155,7 +159,7 @@ test_sqlite_rows_from_the_app_reach_sqlite3() {
     pages=$(( 16#$(od -A n -t x1 -j 28 -N 4 "$SQ_DB" | tr -d ' ') ))
     assert_equals "$counter" "$valid"
     assert_equals "$(stat -c %s "$SQ_DB")" "$((pages * 4096))"
-    [ "$counter" = 0000000c ] || fail "the change counter was $counter after 12 write transactions"
+    [ "$counter" = 0000000d ] || fail "the change counter was $counter after 13 write transactions"
     sq_ok
 }
 
@@ -179,9 +183,9 @@ test_sqlite_a_write_by_sqlite3_between_two_requests_to_one_worker_is_seen() {
     api GET /
     assert_see '<dd class="mono">10</dd>'
     api POST /api/users -d 'name=After the CLI&email=after@example.com'
-    assert_see '"id":11'
+    assert_see '"id":12'                                # AUTOINCREMENT: sqlite3's 11 is not used again
     sq_stop
-    assert_equals 'Renamed|After the CLI' "$(sq 'SELECT name FROM users WHERE id IN (1, 11) ORDER BY id;' | tr '\n' '|' | sed 's/|$//')"
+    assert_equals 'Renamed|After the CLI' "$(sq 'SELECT name FROM users WHERE id IN (1, 12) ORDER BY id;' | tr '\n' '|' | sed 's/|$//')"
     sq_ok
 }
 
@@ -221,7 +225,7 @@ test_sqlite_overflow_pages_are_read_and_freed() {
     api DELETE /api/users/11
     assert_status 204
     sq_stop
-    assert_equals "$((before - 2))" "$(sq 'PRAGMA freelist_count;')"   # page 1 and the table's root stay
+    assert_equals "$((before - 4))" "$(sq 'PRAGMA freelist_count;')"   # page 1 and three roots stay
     sq_ok
 }
 
@@ -288,7 +292,9 @@ test_sqlite_small_pages_grow_four_deep_and_empty_out() {
     assert_equals "204x$((10000 - 5001 - 333 - 2000)) " "$CODES"
     sq_ok
     assert_equals 0 "$(sq 'SELECT count(*) FROM users;')"
-    assert_equals "$(( $(sq 'PRAGMA page_count;') - 2 ))" "$(sq 'PRAGMA freelist_count;')"
+    # page 1 and sqlite_schema's second page, and the roots of users, its index and sqlite_sequence
+    assert_equals "$(( $(sq 'PRAGMA page_count;') - 5 ))" "$(sq 'PRAGMA freelist_count;')"
+    assert_equals 0 "$(sq "SELECT count(*) FROM dbstat WHERE name = 'users_email_unique' AND pagetype != 'leaf';")"
     api POST /api/users -d 'name=Last&email=last@example.com'
     assert_status 201
     sq_stop
@@ -353,15 +359,15 @@ test_sqlite_a_journal_left_by_a_killed_app_is_rolled_back() {
     sq_fresh crash
     local before
     before=$(md5sum < "$SQ_DB")
-    DB_TEST_CRASH=1 sq_artisan db:seed >/dev/null 2>&1
+    DB_TEST_CRASH=1 sq_artisan db:query "insert into users (name, email, password) values ('Crash', 'crash@example.com', '')" >/dev/null 2>&1
     [ -s "$SQ_DB-journal" ] || fail "the app left no journal"
     [ "$(md5sum < "$SQ_DB")" != "$before" ] || fail "the app never wrote the database file"
     assert_equals ok "$(sq 'PRAGMA integrity_check;')"   # sqlite3 rolls it back
     [ ! -e "$SQ_DB-journal" ] || fail "sqlite3 left the journal"
     assert_equals "$before" "$(md5sum < "$SQ_DB")"
-    DB_TEST_CRASH=1 sq_artisan db:seed >/dev/null 2>&1  # and so does the app
+    DB_TEST_CRASH=1 sq_artisan db:query "insert into users (name, email, password) values ('Crash', 'crash@example.com', '')" >/dev/null 2>&1
     [ -s "$SQ_DB-journal" ] || fail "the app left no journal the second time"
-    sq_serve
+    sq_serve                                            # and so does the app
     api GET /
     assert_see '<dd class="mono">10</dd>'
     sq_stop
@@ -376,8 +382,12 @@ test_sqlite_migrate_creates_the_database_and_fresh_frees_its_pages() {
     assert_contains "$out" "The SQLite database configured for this application does not exist: $SQ_DB."
     assert_contains "$out" "create_users_table"
     assert_contains "$(sq_artisan migrate 2>&1)" "Nothing to migrate."
-    for _ in $(seq 40); do sq_artisan db:seed >/dev/null; done
-    assert_equals 400 "$(sq 'SELECT count(*) FROM users;')"
+    sq_artisan db:seed >/dev/null
+    out=$(sq_artisan db:seed 2>&1)                     # the seeder's fixed emails, a second time
+    assert_contains "$out" 'SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: users.email (Connection: sqlite, SQL: insert into "users" ("name", "email", "password", "updated_at", "created_at") values (Test User, test@example.com, '
+    assert_equals 10 "$(sq 'SELECT count(*) FROM users;')"
+    sq "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400)
+        INSERT INTO users (name, email, password) SELECT 'user ' || i, 'user' || i || '@example.com', '' FROM n;"
     sq "CREATE TABLE notes (body text); INSERT INTO notes VALUES ('dropped with the rest');"
     version=$(sq 'PRAGMA schema_version;')
     out=$(sq_artisan migrate:fresh --seed 2>&1)
@@ -385,7 +395,7 @@ test_sqlite_migrate_creates_the_database_and_fresh_frees_its_pages() {
     assert_contains "$out" "DatabaseSeeder"
     sq_ok
     assert_equals 10 "$(sq 'SELECT count(*) FROM users;')"
-    assert_equals users "$(sq 'SELECT name FROM sqlite_schema;')"
+    assert_equals 'sqlite_sequence users users_email_unique ' "$(sq 'SELECT name FROM sqlite_schema;' | tr '\n' ' ')"
     [ "$(sq 'PRAGMA freelist_count;')" -gt 0 ] || fail "fresh freed no pages"
     [ "$(sq 'PRAGMA schema_version;')" -gt "$version" ] || fail "the schema cookie did not move"
 }
@@ -399,7 +409,7 @@ test_sqlite_a_missing_database_or_table_is_a_500() {
     : > "$SQ_DB"
     api GET /api/users
     assert_status 500
-    assert_see 'no such table: users. Did you run `armtisan migrate`?'
+    assert_see 'SQLSTATE[HY000]: General error: 1 no such table: users (Connection: sqlite, SQL: select * from \"users\")'
     sq_stop
     local out
     out=$(DB_CONNECTION=sqlite DB_DATABASE="$WORK/no/such/dir.sqlite" "$BIN" db:seed 2>&1)
@@ -408,14 +418,18 @@ test_sqlite_a_missing_database_or_table_is_a_500() {
 
 test_sqlite_what_the_driver_refuses_it_refuses_out_loud() {
     sq_fresh refuse
-    sq 'CREATE INDEX users_email ON users (email);'
+    sq 'CREATE INDEX users_recent ON users (created_at) WHERE created_at IS NOT NULL;'
     sq_serve
     api GET /api/users/1
     assert_status 200                                   # reading is fine
-    api POST /api/users -d 'name=Indexed&email=indexed@example.com'
+    api POST /api/users -d 'name=Partial&email=partial@example.com'
     assert_status 500
-    assert_see 'an index is defined on users, and this driver does not maintain indexes'
-    sq 'DROP INDEX users_email; PRAGMA journal_mode = WAL;' >/dev/null
+    assert_see 'this driver cannot write to users because of an index this driver cannot maintain'
+    sq 'DROP INDEX users_recent; CREATE TRIGGER users_touch AFTER DELETE ON users BEGIN SELECT 1; END;'
+    api DELETE /api/users/2
+    assert_status 500
+    assert_see 'this driver cannot write to users because of a trigger (Connection: sqlite, SQL: delete from \"users\" where \"id\" = 2)'
+    sq 'DROP TRIGGER users_touch; PRAGMA journal_mode = WAL;' >/dev/null
     api GET /api/users/1
     assert_status 500
     assert_see 'WAL mode'
@@ -429,7 +443,7 @@ test_sqlite_a_tree_sqlite3_built_and_pruned_is_read_and_written() {
     sq_fresh built "$(shm_dir)"
     sq "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
         INSERT INTO users (name, email, password, created_at, updated_at)
-        SELECT substr(hex(randomblob(32)), 1 + abs(random()) % 63), lower(hex(randomblob(1 + i % 50))) || '@example.com', '',
+        SELECT substr(hex(randomblob(32)), 1 + abs(random()) % 63), lower(hex(randomblob(1 + i % 50))) || i || '@example.com', '',
                CASE WHEN i % 5 = 0 THEN 1700000000 ELSE datetime(1700000000 + i * 60, 'unixepoch') END, NULL
         FROM n;
         DELETE FROM users WHERE id % 3 = 0;"          # freeblocks, and sqlite3's own rebalancing

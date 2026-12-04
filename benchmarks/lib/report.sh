@@ -250,7 +250,7 @@ for fw in $frameworks; do
 EOF
             ;;
         laravel-asm-sqlite) cat << EOF
-- **laravel-asm (SQLite)**: the laravel-asm image with \`DB_CONNECTION=sqlite\`. \`migrate:fresh --seed\` writes \`storage/database/database.sqlite\`, and every Eloquent call goes through laravel-asm's SQLite driver: the SQLite 3 file format implemented in assembly, with SQLite's \`fcntl\` locks and no SQL. \`find()\` is a b-tree lookup by rowid under a \`SHARED\` lock.
+- **laravel-asm (SQLite)**: the laravel-asm image with \`DB_CONNECTION=sqlite\`. \`migrate:fresh --seed\` writes \`storage/database/database.sqlite\`, and every Eloquent call goes through laravel-asm's SQLite driver: the SQLite 3 file format implemented in assembly, with SQLite's \`fcntl\` locks and its own SQL engine. \`find()\` sends \`select * from "users" where "users"."id" = ? limit 1\`; each worker parses it once into a statement cache, and the planner runs it as a b-tree lookup by rowid under a \`SHARED\` lock.
 EOF
             ;;
         laravel-rust) cat << EOF
@@ -272,7 +272,7 @@ cat << EOF
 
 ## Caveats
 
-- **Flat file against SQLite.** The laravel-asm row reads a fixed-width record from a flat file under \`storage/database/\`. The Laravel frameworks query SQLite through their ORMs and the SQLite library. These aren't the same work.$(case " $frameworks " in *" laravel-asm-sqlite "*) echo " The laravel-asm (SQLite) row reads the same kind of file the Laravel frameworks do, a SQLite 3 database, but through its own driver: no SQL is parsed or planned." ;; esac)
+- **Flat file against SQLite.** The laravel-asm row reads a fixed-width record from a flat file under \`storage/database/\`. The Laravel frameworks query SQLite through their ORMs and the SQLite library. These aren't the same work.$(case " $frameworks " in *" laravel-asm-sqlite "*) echo " The laravel-asm (SQLite) row reads the same kind of file the Laravel frameworks do, a SQLite 3 database, through its own SQL engine in place of the SQLite library." ;; esac)
 - **\`/up\` isn't the same page everywhere.** laravel-asm answers with a static page from a route outside the middleware groups. Laravel Rust's and Laravel Go's health routes run before any middleware. Laravel PHP's goes through the router and global middleware, dispatches \`DiagnosingHealth\` and renders a Blade view. Body sizes are in the verification output above.
 $(if [ -n "$(meta host_instance)" ]; then
     echo "- **One vCPU of a larger instance.** Laravel measured on a 1-vCPU AWS Graviton instance with the load generator on another machine. Here each server gets one pinned vCPU of a $(meta host_instance), and the load generator runs on other vCPUs of the same instance, so the network path is the loopback bridge rather than a VPC."
